@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+
+# Evita che Google indicizzi file tecnici interni
+Disallow: /nuovo-Diario-online/sw.js
+Disallow: /nuovo-Diario-online/manifest.json
+
+Sitemap: https://lorenzoraiz2012-dev.github.io/nuovo-Diario-online/sitemap.xml
