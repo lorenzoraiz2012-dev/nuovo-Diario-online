@@ -5,7 +5,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/fireba
 import {
   getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
   signOut, sendPasswordResetEmail, deleteUser, reauthenticateWithCredential, EmailAuthProvider,
-  updatePassword
+  updatePassword, verifyBeforeUpdateEmail, updateProfile
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
 import {
   getDatabase, ref, get, set, push, onValue, update, remove
@@ -18,13 +18,13 @@ import {
 //  1. Abilitare "Email/Password" in Authentication > Sign-in method
 //  2. Aggiornare le regole del Realtime Database (vedi database.rules.json)
 const firebaseConfig = {
-  apiKey: "AIzaSyBMNlet3_yKvVvTyRLY-1Cr7LyVICUwZuo",
-  authDomain: "nuovo-diario-online.firebaseapp.com",
-  databaseURL: "https://nuovo-diario-online-default-rtdb.europe-west1.firebasedatabase.app",
-  projectId: "nuovo-diario-online",
-  storageBucket: "nuovo-diario-online.firebasestorage.app",
-  messagingSenderId: "737251318034",
-  appId: "1:737251318034:web:670b4feabfc1ab11fd7bcb"
+  apiKey: 'AIzaSyBMNlet3_yKvVvTyRLY-1Cr7LyVICUwZuo',
+  authDomain: 'nuovo-diario-online.firebaseapp.com',
+  databaseURL: 'https://nuovo-diario-online-default-rtdb.europe-west1.firebasedatabase.app',
+  projectId: 'nuovo-diario-online',
+  storageBucket: 'nuovo-diario-online.firebasestorage.app',
+  messagingSenderId: '737251318034',
+  appId: '1:737251318034:web:670b4feabfc1ab11fd7bcb'
 };
 const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
@@ -69,11 +69,37 @@ let activeFilter = 'tutti';
 let selectedIndirizzo = null;
 let unsubListeners = [];
 let notificaTimer = null;
+let editingId = null;
+let orarioData = {};
+let durateData = {};
+let pianoVista = 'lista';
+let pianoWeek = 0;
+let pianoEditId = null;
+let vacanzeMinuti = [60, 60, 60, 60, 60, 60, 60];
+let vacanzeModo = 'distribuita';
+const APP_VERSION = '2.0';
+const PIANO_MODO_DEFAULT = { modo: 'distribuita', giorni: 2, sessione: 45 };
+let pianoModo = { ...PIANO_MODO_DEFAULT };
+let novitaVista;
+let fissiData = {};
+let fissoSel = null;
+let notifichePianoAttive = false;
+let pianoTimer = null;
+const DISP_DEFAULT = { pranzoDa: '13:00', pranzoA: '14:00', inizio: '09:00', fine: '21:30', margine: 15 };
+let disp = { ...DISP_DEFAULT };
+let homeVista = 'lista';
+let calMonth = null;
+let calSel = null;
+const PIANO_DEFAULT = [90, 90, 90, 90, 90, 120, 60];
+let pianoMinuti = [...PIANO_DEFAULT];
+let pianoFatti = {};
 
 // ── UTILITÀ ────────────────────────────────────────────────────
 const MONTHS_IT = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
-function todayISO() { return new Date().toISOString().split('T')[0]; }
-function tomorrowISO() { const d = new Date(); d.setDate(d.getDate() + 1); return d.toISOString().split('T')[0]; }
+function localISO(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+function todayISO() { return localISO(new Date()); }
+function tomorrowISO() { const d = new Date(); d.setDate(d.getDate() + 1); return localISO(d); }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function fmtDate(dateStr) {
   const [y, m, d] = dateStr.split('-');
   return `${parseInt(d)} ${MONTHS_IT[parseInt(m) - 1]} ${y}`;
@@ -97,8 +123,13 @@ function authErrorIt(code) {
     'auth/weak-password': 'La password deve avere almeno 6 caratteri.',
     'auth/too-many-requests': 'Troppi tentativi. Riprova tra qualche minuto.',
     'auth/missing-password': 'Inserisci la password.',
+    'auth/requires-recent-login': 'Per sicurezza esci, rientra e riprova.',
+    'auth/operation-not-allowed': 'L\'accesso con email e password non è abilitato nel progetto Firebase.',
+    'auth/admin-restricted-operation': 'La creazione di nuovi account è disattivata nel progetto Firebase.',
+    'auth/unauthorized-domain': 'Questo indirizzo non è tra i domini autorizzati di Firebase. Prova con localhost.',
+    'auth/network-request-failed': 'Problema di rete. Controlla la connessione.',
   };
-  return map[code] || 'Si è verificato un errore. Riprova.';
+  return map[code] || `Si è verificato un errore (${code || 'codice sconosciuto'}). Riprova.`;
 }
 function showError(id, msg) {
   const el = document.getElementById(id);
@@ -166,8 +197,8 @@ async function deleteDiarioItem(id) {
 }
 
 // ── OPERAZIONI DATABASE — VOTI ────────────────────────────────
-async function addVoto(materiaId, voto) {
-  await push(ref(db, `${ROOT}/${currentUser.uid}/voti`), { materiaId, voto });
+async function addVoto(materiaId, voto, extra = {}) {
+  await push(ref(db, `${ROOT}/${currentUser.uid}/voti`), { materiaId, voto, ...extra });
 }
 async function deleteVoto(id) {
   await remove(ref(db, `${ROOT}/${currentUser.uid}/voti/${id}`));
@@ -187,7 +218,7 @@ async function salvaVotiInCartella(id) {
   const grouped = {};
   for (const v of Object.values(votiData)) {
     if (!grouped[v.materiaId]) grouped[v.materiaId] = [];
-    grouped[v.materiaId].push(Number(v.voto));
+    grouped[v.materiaId].push({ voto: Number(v.voto), peso: Number(v.peso) || 1 });
   }
   const ids = Object.keys(grouped);
   if (!ids.length) { alert('Non hai ancora nessun voto da salvare in questo momento.'); return; }
@@ -196,8 +227,8 @@ async function salvaVotiInCartella(id) {
   let sommaMedie = 0;
   for (const mid of ids) {
     const voti = grouped[mid];
-    const media = voti.reduce((a, b) => a + b, 0) / voti.length;
-    materieSnap[mid] = { nome: nomeMateria(mid), voti, media };
+    const media = mediaPesata(voti);
+    materieSnap[mid] = { nome: nomeMateria(mid), voti: voti.map(x => x.voto), media };
     sommaMedie += media;
   }
   await update(ref(db, `${ROOT}/${currentUser.uid}/archivio/${id}`), {
@@ -220,66 +251,140 @@ function subscribeAll() {
     renderMaterieList();
     renderHome();
     renderVoti();
+    renderPiano();
+    renderOrario();
+    mostraNovita();
+    mostraBannerIcona();
   }));
   unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/diario`), snap => {
     diarioData = snap.val() || {};
     renderHome();
+    renderPiano();
   }));
   unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/voti`), snap => {
     votiData = snap.val() || {};
     renderVoti();
+    renderPiano();
   }));
   unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/archivio`), snap => {
     archivioData = snap.val() || {};
     renderArchivio();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/orario`), snap => {
+    orarioData = snap.val() || {};
+    renderOrario();
+    renderPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/impostazioni/disponibilita`), snap => {
+    disp = { ...DISP_DEFAULT, ...(snap.val() || {}) };
+    renderDisp();
+    renderPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/impostazioni/pianoModo`), snap => {
+    const v = snap.val() || {};
+    pianoModo = { modo: v.modo === 'compatta' ? 'compatta' : 'distribuita', giorni: Number(v.giorni) === 1 ? 1 : 2, sessione: Number(v.sessione) || PIANO_MODO_DEFAULT.sessione };
+    renderModo();
+    renderPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/impostazioni/novitaVista`), snap => {
+    novitaVista = snap.val() === null ? null : snap.val();
+    mostraNovita();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/impostazioni/vacanzeMinuti`), snap => {
+    const v = snap.val();
+    const cl = x => Math.max(0, Math.min(600, Number(x) || 0));
+    if (Array.isArray(v) && v.length === 7) vacanzeMinuti = v.map(cl);
+    else if (v !== null && !isNaN(Number(v))) vacanzeMinuti = Array(7).fill(cl(v)); // vecchio valore unico
+    else vacanzeMinuti = [60, 60, 60, 60, 60, 60, 60];
+    renderVacanze();
+    renderPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/impostazioni/vacanzeModo`), snap => {
+    vacanzeModo = (snap.val() === 'compatta' || snap.val() === 'attaccato') ? 'compatta' : 'distribuita';
+    renderVacanze();
+    renderPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/piano/durate`), snap => {
+    durateData = snap.val() || {};
+    renderPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/impostazioni/pianoMinuti`), snap => {
+    const v = snap.val();
+    pianoMinuti = Array.isArray(v) && v.length === 7 ? v.map(Number) : [...PIANO_DEFAULT];
+    renderPianoMinuti();
+    renderPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/piano/fatti`), snap => {
+    pianoFatti = snap.val() || {};
+    renderPiano();
   }));
   unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/impostazioni/notificheAttive`), snap => {
     const attivo = snap.val() === true;
     document.getElementById('toggle-notifiche').checked = attivo;
     if (attivo) avviaControlloScadenze(); else fermaControlloScadenze();
   }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/impostazioni/notifichePiano`), snap => {
+    notifichePianoAttive = snap.val() === true;
+    document.getElementById('toggle-notifiche-piano').checked = notifichePianoAttive;
+    if (notifichePianoAttive) avviaPromemoriaPiano(); else fermaPromemoriaPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/fissi`), snap => {
+    fissiData = snap.val() || {};
+    renderFissi();
+    renderPiano();
+  }));
 }
 function unsubscribeAll() {
   unsubListeners.forEach(u => u());
   unsubListeners = [];
   fermaControlloScadenze();
+  fermaPromemoriaPiano();
+  novitaVista = undefined;
+  document.getElementById('novita-overlay').classList.add('hidden');
+  document.getElementById('icona-banner').classList.add('hidden');
   cartelleEspanse = new Set();
 }
 
 // ── RENDER: HOME ──────────────────────────────────────────────
 function renderHome() {
   const t = todayISO();
+  if (homeVista === 'calendario') renderCalendario();
+  const vistaCompletati = activeFilter === 'completati';
+  const q = searchQuery.toLowerCase();
   let todo = 0, done = 0;
   const items = [];
   for (const [id, item] of Object.entries(diarioData)) {
-    const past = item.data < t;
-    if (item.tipo === 'Compito') { item.completato ? done++ : todo++; }
-    else if (item.tipo === 'Evento') { past ? done++ : todo++; }
-    else { (item.preparato || past) ? done++ : todo++; }
-
-    if (activeFilter !== 'tutti' && item.tipo !== activeFilter) continue;
-    const q = searchQuery.toLowerCase();
-    const materiaName = nomeMateria(item.materiaId).toLowerCase();
-    if (q && !materiaName.includes(q) && !(item.note || '').toLowerCase().includes(q)) continue;
-    if (item.tipo === 'Compito' && item.completato) continue;
-    if (item.tipo !== 'Compito' && past) continue;
+    const past = (item.dataFine || item.data) < t;
+    const isDone = item.tipo === 'Compito' ? !!item.completato : item.tipo === 'Evento' ? past : (!!item.preparato || past);
+    isDone ? done++ : todo++;
+    if (vistaCompletati) { if (!isDone) continue; }
+    else {
+      if (activeFilter !== 'tutti' && item.tipo !== activeFilter) continue;
+      if (item.tipo === 'Compito' && item.completato) continue;
+      if (item.tipo !== 'Compito' && past) continue;
+    }
+    if (q && !nomeMateria(item.materiaId).toLowerCase().includes(q) && !(item.note || '').toLowerCase().includes(q)) continue;
     items.push({ id, ...item });
   }
-  items.sort((a, b) => a.data < b.data ? -1 : a.data > b.data ? 1 : 0);
+  items.sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0) * (vistaCompletati ? -1 : 1));
 
   document.getElementById('stat-todo').textContent = todo;
   document.getElementById('stat-done').textContent = done;
+  document.getElementById('home-title').textContent = vistaCompletati ? 'Impegni completati' : 'I tuoi impegni';
 
   const list = document.getElementById('diario-list');
   if (items.length === 0) {
-    list.innerHTML = `<div class="empty-state"><h3>Tutto pronto</h3><p>Nessun impegno in vista per questo filtro.</p></div>`;
+    list.innerHTML = vistaCompletati
+      ? `<div class="empty-state"><h3>Ancora nulla</h3><p>Gli impegni completati compariranno qui.</p></div>`
+      : `<div class="empty-state"><h3>Tutto pronto</h3><p>Nessun impegno in vista per questo filtro.</p></div>`;
     return;
   }
   list.innerHTML = items.map(buildCard).join('');
 }
 
 function buildCard(item) {
-  const col = hashColor(nomeMateria(item.materiaId));
+  const vacanza = item.tipo === 'Vacanze';
+  const col = vacanza ? 'var(--green)' : hashColor(nomeMateria(item.materiaId));
   const isC = item.tipo === 'Compito';
   const isPreparabile = item.tipo === 'Verifica' || item.tipo === 'Interrogazione';
   const fatto = isC ? item.completato : (isPreparabile ? item.preparato : false);
@@ -299,12 +404,15 @@ function buildCard(item) {
       <div class="card-body">
         <div class="card-meta">
           <span class="materia-dot" style="background:${col}"></span>
-          <span class="materia-name">${nomeMateria(item.materiaId)}</span>
+          <span class="materia-name">${vacanza ? esc(item.note) : esc(nomeMateria(item.materiaId))}</span>
           <span class="tipo-label">${item.tipo}</span>
         </div>
-        <div class="card-desc ${item.completato ? 'completed-text' : ''}">${item.note || ''}</div>
+        <div class="card-desc ${item.completato ? 'completed-text' : ''}">${vacanza ? '' : esc(item.note)}</div>
         <div class="card-footer">
-          <div class="card-date tnum">${fmtDate(item.data)}</div>
+          <div class="card-date tnum">${vacanza ? `${fmtDate(item.data)} → ${fmtDate(item.dataFine || item.data)}` : fmtDate(item.data)}</div>
+          <button class="btn-delete btn-edit" onclick="handleEditDiario('${item.id}')" title="Modifica">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+          </button>
           <button class="btn-delete" onclick="handleDeleteDiario('${item.id}')" title="Elimina">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M9 6V4h6v2"/></svg>
           </button>
@@ -314,42 +422,88 @@ function buildCard(item) {
 }
 
 // ── RENDER: VOTI ──────────────────────────────────────────────
-function renderVoti() {
+function mediaPesata(arr) {
+  const W = arr.reduce((s, x) => s + x.peso, 0);
+  return W ? arr.reduce((s, x) => s + x.voto * x.peso, 0) / W : 0;
+}
+function votiRaggruppati() {
   const grouped = {};
   for (const [id, v] of Object.entries(votiData)) {
-    if (!grouped[v.materiaId]) grouped[v.materiaId] = [];
-    grouped[v.materiaId].push({ id, voto: Number(v.voto) });
+    (grouped[v.materiaId] = grouped[v.materiaId] || []).push({ id, voto: Number(v.voto), peso: Number(v.peso) || 1, data: v.data || '', tipo: v.tipo || '' });
   }
+  for (const k of Object.keys(grouped)) grouped[k].sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+  return grouped;
+}
+function coloreMedia(m) { return m < 5 ? '#E5594F' : m < 6 ? '#E3A542' : m < 8 ? '#4CC38A' : '#2BB7C4'; }
+function giudizioMedia(m) { return m < 5 ? 'Insufficiente' : m < 6 ? 'Quasi sufficiente' : m < 7 ? 'Sufficiente' : m < 8 ? 'Buono' : 'Ottimo'; }
+function aggiornaRing(mg) {
+  const card = document.querySelector('.media-card'), fg = document.getElementById('ring-fg');
+  if (!card || !fg) return;
+  if (mg === null) { fg.style.strokeDashoffset = 326.7; card.style.removeProperty('--ring'); document.getElementById('media-giudizio').textContent = ''; return; }
+  card.style.setProperty('--ring', coloreMedia(mg));
+  fg.style.strokeDashoffset = 326.7 * (1 - Math.max(0, Math.min(10, mg)) / 10);
+  document.getElementById('media-giudizio').textContent = giudizioMedia(mg);
+}
+function renderVoti() {
+  const grouped = votiRaggruppati();
   const materiaIds = Object.keys(grouped).sort((a, b) => nomeMateria(a).localeCompare(nomeMateria(b)));
   const mediaEl = document.getElementById('media-generale');
-  if (materiaIds.length === 0) {
-    mediaEl.textContent = '—';
-  } else {
-    const totale = materiaIds.reduce((sum, mid) => {
-      const voti = grouped[mid].map(v => v.voto);
-      return sum + (voti.reduce((a, b) => a + b, 0) / voti.length);
-    }, 0) / materiaIds.length;
-    mediaEl.textContent = totale.toFixed(2);
-  }
+  const mg = materiaIds.length ? materiaIds.reduce((s, mid) => s + mediaPesata(grouped[mid]), 0) / materiaIds.length : null;
+  mediaEl.textContent = mg === null ? '—' : mg.toFixed(2);
+  aggiornaRing(mg);
+  renderTrend();
   const grid = document.getElementById('voti-grid');
   if (materiaIds.length === 0) {
     grid.innerHTML = `<div class="empty-state"><h3>Nessun voto</h3><p>Aggiungi il tuo primo voto qui sopra.</p></div>`;
     return;
   }
   grid.innerHTML = materiaIds.map(mid => {
-    const voti = grouped[mid].map(v => v.voto);
-    const media = voti.reduce((a, b) => a + b, 0) / voti.length;
+    const media = mediaPesata(grouped[mid]);
     return `
       <div class="voto-card">
         <div class="voto-card-header">
-          <span class="voto-materia-name">${nomeMateria(mid)}</span>
+          <span class="voto-materia-name">${esc(nomeMateria(mid))}</span>
           <span class="voto-media tnum ${getMediaClass(media)}">${media.toFixed(2)}</span>
         </div>
+        <div class="voto-bar"><span style="width:${Math.min(100, media * 10)}%;background:${coloreMedia(media)}"></span></div>
         <div class="voti-chips">
-          ${grouped[mid].map(e => `<span class="voto-chip tnum" onclick="handleDeleteVoto('${e.id}',${e.voto})">${e.voto}</span>`).join('')}
+          ${grouped[mid].map(e => `<span class="voto-chip tnum" title="${esc([e.tipo, e.data ? fmtDate(e.data) : '', 'peso ' + e.peso].filter(Boolean).join(' · '))}" onclick="handleVotoDettaglio('${e.id}')">${e.voto}${e.peso !== 1 ? `<small>×${e.peso}</small>` : ''}</span>`).join('')}
         </div>
       </div>`;
   }).join('');
+}
+function renderTrend() {
+  const el = document.getElementById('voti-trend');
+  const arr = Object.values(votiData).map(v => ({ mid: v.materiaId, voto: Number(v.voto), peso: Number(v.peso) || 1, data: v.data || '' }))
+    .sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+  if (arr.length < 2) { el.innerHTML = '<p class="panel-hint">Servono almeno 2 voti per vedere l\'andamento.</p>'; return; }
+  const per = {};
+  const pts = arr.map(v => {
+    (per[v.mid] = per[v.mid] || []).push(v);
+    const ms = Object.values(per).map(mediaPesata);
+    return ms.reduce((a, b) => a + b, 0) / ms.length;
+  });
+  const W = 300, H = 120, p = 14, lo = Math.floor(Math.min(...pts, 5)), hi = 10;
+  const x = i => p + i * (W - 2 * p) / (pts.length - 1);
+  const y = m => H - p - (m - lo) / (hi - lo) * (H - 2 * p);
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Andamento della media generale">
+    <line x1="${p}" x2="${W - p}" y1="${y(6)}" y2="${y(6)}" stroke="#999" stroke-dasharray="3 3" stroke-width="1"/>
+    <text x="${p}" y="${y(6) - 3}" font-size="8" fill="#888">6</text>
+    <polyline fill="none" style="stroke:var(--ink)" stroke-width="2" points="${pts.map((m, i) => `${x(i)},${y(m)}`).join(' ')}"/>
+    ${pts.map((m, i) => `<circle cx="${x(i)}" cy="${y(m)}" r="2.5" fill="#E3A542"/>`).join('')}
+  </svg><p class="panel-hint">Media generale dopo ogni voto: ora ${pts[pts.length - 1].toFixed(2)}.</p>`;
+}
+function simulaVoto() {
+  const el = document.getElementById('sim-result');
+  const mid = document.getElementById('sim-materia').value;
+  const target = parseFloat(document.getElementById('sim-target').value);
+  el.classList.remove('hidden', 'notice-error');
+  if (!mid || !(target >= 1 && target <= 10)) { el.textContent = 'Scegli una materia e una media tra 1 e 10.'; el.classList.add('notice-error'); return; }
+  const arr = (votiRaggruppati()[mid] || []);
+  const S = arr.reduce((s, x) => s + x.voto * x.peso, 0), W = arr.reduce((s, x) => s + x.peso, 0);
+  const need = n => (target * (W + n) - S) / n;
+  const msg = n => { const v = need(n); return v <= 1 ? 'basta qualsiasi voto' : v > 10 ? 'non basterebbe' : `serve almeno ${(Math.ceil(v * 100) / 100).toFixed(2)}`; };
+  el.textContent = `Per arrivare a ${target} in ${nomeMateria(mid)}: con 1 voto (peso 1) ${msg(1)}; con 2 voti uguali ${msg(2)}.`;
 }
 
 // ── RENDER: ARCHIVIO ──────────────────────────────────────────
@@ -388,7 +542,7 @@ function buildCartellaCard(id) {
         const m = c.materie[mid];
         return `<div class="voto-card">
           <div class="voto-card-header">
-            <span class="voto-materia-name">${m.nome}</span>
+            <span class="voto-materia-name">${esc(m.nome)}</span>
             <span class="voto-media tnum ${getMediaClass(m.media)}">${m.media.toFixed(2)}</span>
           </div>
           <div class="voti-chips">${m.voti.map(v => `<span class="voto-chip tnum">${v}</span>`).join('')}</div>
@@ -412,7 +566,7 @@ function buildCartellaCard(id) {
   return `
     <div class="cartella-card">
       <div class="cartella-header">
-        <input type="text" class="cartella-nome-input" value="${c.nome}" data-id="${id}" />
+        <input type="text" class="cartella-nome-input" value="${esc(c.nome)}" data-id="${id}" />
         ${mediaHtml}
         <button class="cartella-toggle ${aperta ? 'open' : ''}" onclick="handleToggleCartella('${id}')" title="Espandi">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
@@ -427,10 +581,12 @@ function buildCartellaCard(id) {
 function renderMaterieSelects() {
   const ids = Object.keys(materieMap).sort((a, b) => materieMap[a].nome.localeCompare(materieMap[b].nome));
   const html = ids.length
-    ? ids.map(id => `<option value="${id}">${materieMap[id].nome}</option>`).join('')
+    ? ids.map(id => `<option value="${id}">${esc(materieMap[id].nome)}</option>`).join('')
     : `<option value="">Nessuna materia — aggiungine una in Impostazioni</option>`;
   document.getElementById('form-materia').innerHTML = html;
   document.getElementById('voto-materia').innerHTML = html;
+  document.getElementById('orario-materia').innerHTML = html;
+  document.getElementById('sim-materia').innerHTML = html;
 }
 function renderMaterieList() {
   const ids = Object.keys(materieMap).sort((a, b) => materieMap[a].nome.localeCompare(materieMap[b].nome));
@@ -441,7 +597,7 @@ function renderMaterieList() {
   }
   list.innerHTML = ids.map(id => `
     <div class="materia-row">
-      <input type="text" value="${materieMap[id].nome}" data-id="${id}" class="materia-input" />
+      <input type="text" value="${esc(materieMap[id].nome)}" data-id="${id}" class="materia-input" />
       <button class="btn-delete" onclick="handleDeleteMateria('${id}')" title="Elimina materia">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M9 6V4h6v2"/></svg>
       </button>
@@ -473,7 +629,7 @@ function controllaScadenze() {
   const chiaveGiorno = `diario_notif_${t}`;
   const gia = new Set(JSON.parse(localStorage.getItem(chiaveGiorno) || '[]'));
   for (const [id, item] of Object.entries(diarioData)) {
-    if (item.tipo === 'Evento') continue;
+    if (item.tipo === 'Evento' || item.tipo === 'Vacanze') continue;
     if (item.tipo === 'Compito' && item.completato) continue;
     if ((item.tipo === 'Verifica' || item.tipo === 'Interrogazione') && item.preparato) continue;
     if ((item.data === t || item.data === dom) && !gia.has(id)) {
@@ -492,13 +648,12 @@ function mediaGeneraleCorrente() {
   const grouped = {};
   for (const v of Object.values(votiData)) {
     if (!grouped[v.materiaId]) grouped[v.materiaId] = [];
-    grouped[v.materiaId].push(Number(v.voto));
+    grouped[v.materiaId].push({ voto: Number(v.voto), peso: Number(v.peso) || 1 });
   }
   const ids = Object.keys(grouped);
   if (!ids.length) return null;
   const totale = ids.reduce((sum, mid) => {
-    const voti = grouped[mid];
-    return sum + (voti.reduce((a, b) => a + b, 0) / voti.length);
+    return sum + mediaPesata(grouped[mid]);
   }, 0) / ids.length;
   return { grouped, media: totale };
 }
@@ -535,8 +690,7 @@ function exportPDF() {
     const idsVoti = Object.keys(info.grouped).sort((a, b) => nomeMateria(a).localeCompare(nomeMateria(b)));
     const rowsVoti = idsVoti.map(mid => {
       const voti = info.grouped[mid];
-      const media = voti.reduce((a, b) => a + b, 0) / voti.length;
-      return [nomeMateria(mid), voti.join(' · '), media.toFixed(2)];
+      return [nomeMateria(mid), voti.map(x => x.voto).join(' · '), mediaPesata(voti).toFixed(2)];
     });
     doc.autoTable({
       startY: y + 3,
@@ -643,6 +797,487 @@ function exportCartellaPDF(id) {
   doc.save(`archivio_${c.nome.replace(/[^a-z0-9]/gi, '_')}.pdf`);
 }
 
+// ── PIANO DI STUDIO ───────────────────────────────────────────
+const GIORNI = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'];
+function parseISO(iso) { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); }
+function addDays(iso, n) { const d = parseISO(iso); d.setDate(d.getDate() + n); return localISO(d); }
+function diffGiorni(a, b) { return Math.round((Date.UTC(...b.split('-').map((v, i) => i === 1 ? v - 1 : +v)) - Date.UTC(...a.split('-').map((v, i) => i === 1 ? v - 1 : +v))) / 864e5); }
+function dowIdx(iso) { return (parseISO(iso).getDay() + 6) % 7; }
+function arrotonda15(x) { return Math.max(15, Math.round(x / 15) * 15); }
+function mediaMateria(mid) { const a = votiRaggruppati()[mid]; return a ? mediaPesata(a) : null; }
+
+// Stima del lavoro: base per tipo, aumentata se nella materia la media è bassa.
+function lavoroStimato(item) {
+  const m = mediaMateria(item.materiaId);
+  const f = m == null ? 1 : Math.min(1.5, Math.max(0.8, 1 + (7 - m) / 10));
+  if (item.tipo === 'Verifica') return arrotonda15(180 * f);
+  if (item.tipo === 'Interrogazione') return arrotonda15(120 * f);
+  return 45;
+}
+
+// Algoritmo: scadenza più vicina prima (EDF) + distribuzione omogenea sui giorni disponibili.
+function generaPiano() {
+  const oggi = todayISO();
+  const studiato = {};
+  for (const [k, min] of Object.entries(pianoFatti)) {
+    const i = k.indexOf('_');
+    if (k.slice(0, i) < oggi) studiato[k.slice(i + 1)] = (studiato[k.slice(i + 1)] || 0) + Number(min);
+  }
+  const prio = { Verifica: 0, Interrogazione: 1, Compito: 2 };
+  const tasks = [];
+  for (const [id, it] of Object.entries(diarioData)) {
+    if (it.tipo === 'Evento' || it.tipo === 'Vacanze') continue;
+    if (it.tipo === 'Compito' ? it.completato : (it.preparato || it.data < oggi)) continue;
+    const prima = addDays(it.data, -1);
+    const rem = durataTask(id, it) - (studiato[id] || 0);
+    if (rem > 0) tasks.push({ id, it, last: prima < oggi ? oggi : prima, rem, tot: rem });
+  }
+  tasks.sort((a, b) => a.last < b.last ? -1 : a.last > b.last ? 1 : prio[a.it.tipo] - prio[b.it.tipo]);
+  const giorni = [];
+  if (tasks.length) {
+    const fine = tasks.reduce((m, t) => t.last > m ? t.last : m, oggi);
+    const n = Math.min(diffGiorni(oggi, fine), 60);
+    for (let i = 0; i <= n; i++) {
+      const day = addDays(oggi, i), free = liberiGiorno(day);
+      const cap = Math.min(inVacanza(day) ? (vacanzeMinuti[dowIdx(day)] || 0) : (pianoMinuti[dowIdx(day)] || 0), free.reduce((s, f) => s + f.e - f.s, 0));
+      giorni.push({ day, cap, cap0: cap, vac: inVacanza(day), left: cap, free, sessions: [] });
+    }
+  }
+  const sess = pianoModo.sessione;
+  // Assegna "give" minuti del task al giorno, in blocchi lunghi al massimo "sess" minuti (con 10 min di pausa tra un blocco e l'altro).
+  const assegna = (g, t, give) => {
+    const blocks = []; let need = give;
+    while (need > 0 && g.free.length) {
+      const f = g.free[0], use = Math.min(f.e - f.s, need, sess);
+      blocks.push({ s: f.s, e: f.s + use });
+      f.s += use; need -= use;
+      if (need > 0 && use === sess) f.s += 10;
+      if (f.e - f.s <= 0) g.free.shift();
+    }
+    const fatto = give - need;
+    if (fatto > 0) { g.sessions.push({ id: t.id, it: t.it, min: fatto, blocks }); g.left -= fatto; t.rem -= fatto; }
+    return fatto;
+  };
+  if (pianoModo.modo === 'compatta') {
+    // Concentra ogni impegno negli ultimi 1–2 giorni utili prima della scadenza.
+    for (const t of tasks) {
+      let usati = 0;
+      for (const g of giorni.filter(x => x.day <= t.last).reverse()) {
+        if (t.rem <= 0) break;
+        if (g.left <= 0) continue;
+        const resto = Math.max(1, pianoModo.giorni - usati);
+        const give = Math.min(Math.ceil(t.rem / resto / 15) * 15, g.left, t.rem);
+        if (give > 0 && assegna(g, t, give) > 0) usati++;
+      }
+    }
+  } else {
+    // Distribuisce in modo uniforme sui giorni disponibili.
+    for (const g of giorni) {
+      for (const t of tasks) {
+        if (t.rem <= 0 || t.last < g.day || g.left <= 0) continue;
+        const disponibili = giorni.filter(x => x.day >= g.day && x.day <= t.last && x.cap > 0).length || 1;
+        const attaccato = g.vac && vacanzeModo === 'compatta';
+        const give = attaccato ? Math.min(g.left, t.rem) : Math.min(Math.ceil(t.rem / disponibili / 15) * 15, g.left, t.rem);
+        if (give > 0) assegna(g, t, give);
+      }
+    }
+  }
+  for (const t of tasks) {
+    const dd = giorni.filter(g => g.day <= t.last);
+    t.info = { giorni: dd.length, vacanza: dd.filter(g => g.vac).length, minuti: dd.reduce((s, g) => s + g.cap0, 0) };
+  }
+  return { giorni: giorni.filter(g => g.sessions.length), scoperti: tasks.filter(t => t.rem > 0) };
+}
+
+function labelGiorno(iso) {
+  const d = diffGiorni(todayISO(), iso);
+  return d === 0 ? 'Oggi' : d === 1 ? 'Domani' : `${GIORNI[dowIdx(iso)]} ${fmtDate(iso)}`;
+}
+function renderPianoMinuti() {
+  const box = document.getElementById('piano-minuti');
+  box.innerHTML = GIORNI.map((g, i) => `<label class="piano-giorno"><span>${g}</span><input type="number" min="0" max="600" step="15" value="${pianoMinuti[i]}" data-i="${i}" /></label>`).join('');
+  box.querySelectorAll('input').forEach(inp => inp.addEventListener('change', async () => {
+    const arr = [...pianoMinuti];
+    arr[+inp.dataset.i] = Math.max(0, Math.min(600, parseInt(inp.value, 10) || 0));
+    await set(ref(db, `${ROOT}/${currentUser.uid}/impostazioni/pianoMinuti`), arr);
+  }));
+}
+function renderPiano() {
+  const list = document.getElementById('piano-list');
+  if (!list) return;
+  const { giorni, scoperti } = generaPiano();
+  list.classList.toggle('hidden', pianoVista !== 'lista');
+  document.getElementById('piano-grid-wrap').classList.toggle('hidden', pianoVista !== 'settimana');
+  document.querySelectorAll('[data-pview]').forEach(b => b.classList.toggle('active', b.dataset.pview === pianoVista));
+  renderPianoEdit();
+  if (pianoVista === 'settimana') renderPianoGrid(giorni);
+  document.getElementById('piano-avviso').innerHTML = scoperti.length
+    ? `<div class="notice notice-error"><strong>Non riesco a pianificare tutto.</strong><br>${scoperti.map(t => `${esc(nomeMateria(t.it.materiaId))} (${t.it.tipo.toLowerCase()} del ${fmtDate(t.it.data)}): mancano ${t.rem} min. Fino al ${fmtDate(t.last)} hai ${t.info.minuti} min liberi in ${t.info.giorni} ${t.info.giorni === 1 ? 'giorno' : 'giorni'}${t.info.vacanza ? `, di cui ${t.info.vacanza} di vacanza` : ''}.`).join('<br>')}<br>Controlla i minuti giornalieri, l'orario scolastico, gli impegni fissi e le vacanze.</div>` : '';
+  if (!giorni.length) {
+    list.innerHTML = scoperti.length ? '' : `<div class="empty-state"><h3>Niente da pianificare</h3><p>Aggiungi verifiche, interrogazioni o compiti e il piano comparirà qui.</p></div>`;
+    return;
+  }
+  const check = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>';
+  list.innerHTML = giorni.map(g => `
+    <div class="section-header"><h2>${labelGiorno(g.day)} · ${g.sessions.reduce((s, x) => s + x.min, 0)} min</h2></div>
+    <div class="items-list">${g.sessions.map(s => {
+      const key = `${g.day}_${s.id}`, fatto = !!pianoFatti[key];
+      const verbo = s.it.tipo === 'Compito' ? 'Compito' : s.it.tipo === 'Verifica' ? 'Studio per la verifica' : 'Ripasso per l\'interrogazione';
+      return `<div class="diario-card ${fatto ? 'stato-fatto' : ''}" data-tipo="${s.it.tipo}">
+        <div class="card-action"><button class="checkbox-btn square ${fatto ? 'checked' : ''}" onclick="handlePianoFatto('${key}',${s.min})" title="Segna come fatto">${check}</button></div>
+        <div class="card-body">
+          <div class="card-meta"><span class="materia-dot" style="background:${hashColor(nomeMateria(s.it.materiaId))}"></span><span class="materia-name">${esc(nomeMateria(s.it.materiaId))}</span><span class="tipo-label">${verbo}</span></div>
+          <div class="card-desc">${esc(s.it.note)}</div>
+          <div class="card-footer"><div class="card-date tnum">${s.min} min${s.blocks.length > 1 ? ' in ' + s.blocks.length + ' sessioni' : ''} · scadenza ${fmtDate(s.it.data)}</div>
+            <button class="btn-delete btn-edit" onclick="handlePianoEdit('${s.id}')" title="Modifica il tempo stimato"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></button></div>
+        </div></div>`;
+    }).join('')}</div>`).join('');
+}
+window.handlePianoFatto = async (key, min) => {
+  const r = ref(db, `${ROOT}/${currentUser.uid}/piano/fatti/${key}`);
+  if (pianoFatti[key]) await remove(r); else await set(r, min);
+};
+
+// ── ORARIO SCOLASTICO ─────────────────────────────────────────
+function toMin(s) { const [h, m] = (s || '0:0').split(':').map(Number); return h * 60 + m; }
+function lezioniGiorno(i) {
+  return Object.entries(orarioData).filter(([, l]) => Number(l.giorno) === i)
+    .map(([id, l]) => ({ id, ...l, s: toMin(l.da), e: toMin(l.a) })).sort((a, b) => a.s - b.s);
+}
+// Fasce libere di un giorno: fascia di studio scelta dall'utente meno lezioni (+ margine) e pausa pranzo.
+function pranzoGiorno(i) { const p = (disp.pranzo || {})[i]; return p !== undefined && p !== null ? p : { da: disp.pranzoDa, a: disp.pranzoA }; }
+function occorrenzeFissi(day) {
+  const dow = dowIdx(day), out = [];
+  for (const [id, f] of Object.entries(fissiData)) {
+    const giorni = String(f.giorni || '').split(',').filter(x => x !== '').map(Number);
+    const ok = f.ric === 'una' ? f.data === day : giorni.includes(dow) && day >= (f.dal || '0000') && (!f.fino || day <= f.fino);
+    if (!ok) continue;
+    const ex = (f.eccezioni || {})[day] || {};
+    if (ex.annullato) continue;
+    const da = ex.da || f.da, a = ex.a || f.a;
+    out.push({ id, nome: f.nome, da, a, s: toMin(da), e: toMin(a), mod: !!ex.da });
+  }
+  return out;
+}
+function liberiGiorno(day) {
+  const i = dowIdx(day);
+  const busy = (inVacanza(day) ? [] : lezioniGiorno(i)).map(l => [l.s, l.e + disp.margine]);
+  occorrenzeFissi(day).forEach(f => busy.push([f.s, f.e]));
+  const p = pranzoGiorno(i);
+  if (p.da && p.a) busy.push([toMin(p.da), toMin(p.a)]);
+  busy.sort((a, b) => a[0] - b[0]);
+  const END = toMin(disp.fine), out = [];
+  let cur = toMin(disp.inizio);
+  for (const [s, e] of busy) { if (s > cur) out.push({ s: cur, e: Math.min(s, END) }); cur = Math.max(cur, e); }
+  if (cur < END) out.push({ s: cur, e: END });
+  return out.filter(f => f.e - f.s >= 15);
+}
+function durataTask(id, it) { const v = durateData[id]; return v != null ? Number(v) : lavoroStimato(it); }
+function renderDisp() {
+  const set_ = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  const boxP = document.getElementById('disp-pranzo-giorni');
+  if (boxP) boxP.innerHTML = GIORNI.map((g, i) => { const p = pranzoGiorno(i); return `<div class="pranzo-row"><strong>${g}</strong><input type="time" value="${p.da || ''}" /><input type="time" value="${p.a || ''}" /></div>`; }).join('');
+  set_('disp-inizio', disp.inizio); set_('disp-fine', disp.fine); set_('disp-margine', disp.margine);
+}
+function renderOrario() {
+  const box = document.getElementById('orario-list');
+  if (!box) return;
+  const tutte = [0, 1, 2, 3, 4, 5].flatMap(i => lezioniGiorno(i));
+  if (!tutte.length) { box.className = ''; box.innerHTML = '<p class="panel-hint">Nessuna lezione inserita: aggiungile qui sotto.</p>'; return; }
+  const H0 = Math.min(480, Math.floor(Math.min(...tutte.map(l => l.s)) / 60) * 60);
+  const H1 = Math.max(840, Math.ceil(Math.max(...tutte.map(l => l.e)) / 60) * 60);
+  const PX = 0.6;
+  let cols = `<div class="cal-hours"><div class="cal-head"></div>${Array.from({ length: (H1 - H0) / 60 }, (_, k) => `<div>${H0 / 60 + k}</div>`).join('')}</div>`;
+  for (let i = 0; i < 6; i++) {
+    cols += `<div class="cal-col"><div class="cal-head">${GIORNI[i]}</div><div class="cal-body" style="height:${(H1 - H0) * PX}px">${lezioniGiorno(i).map(l => `<div class="cal-block cal-lesson-p" style="top:${(l.s - H0) * PX}px;height:${Math.max(16, (l.e - l.s) * PX)}px;border-left-color:${hashColor(nomeMateria(l.materiaId))}" onclick="handleDeleteLezione('${l.id}')" title="Tocca per rimuovere">${esc(nomeMateria(l.materiaId))}<small>${l.da}–${l.a}</small></div>`).join('')}</div></div>`;
+  }
+  box.className = 'week-grid';
+  box.innerHTML = cols;
+}
+window.handleDeleteLezione = (id) => { if (confirm("Rimuovere questa lezione dall'orario?")) remove(ref(db, `${ROOT}/${currentUser.uid}/orario/${id}`)); };
+
+// ── GRIGLIA SETTIMANALE DEL PIANO ─────────────────────────────
+function renderPianoGrid(giorni) {
+  const oggi = todayISO(), lun = addDays(oggi, -dowIdx(oggi) + pianoWeek * 7);
+  const H0 = 420, H1 = 1320, PX = 0.6;
+  const pos = (s, e) => `top:${(Math.max(s, H0) - H0) * PX}px;height:${Math.max(14, (e - s) * PX)}px`;
+  const byDay = {};
+  giorni.forEach(g => { byDay[g.day] = g; });
+  let cols = `<div class="cal-hours"><div class="cal-head"></div>${Array.from({ length: 15 }, (_, i) => `<div>${i + 7}</div>`).join('')}</div>`;
+  for (let i = 0; i < 7; i++) {
+    const day = addDays(lun, i), blocks = [];
+    if (i < 6 && !inVacanza(day)) lezioniGiorno(i).forEach(l => blocks.push(`<div class="cal-block cal-lesson" style="${pos(l.s, l.e)}">${esc(nomeMateria(l.materiaId))}<small>${l.da}–${l.a}</small></div>`));
+    const pr = pranzoGiorno(i);
+    if (pr.da && pr.a) blocks.push(`<div class="cal-block cal-lesson" style="${pos(toMin(pr.da), toMin(pr.a))}">Pranzo<small>${pr.da}–${pr.a}</small></div>`);
+    occorrenzeFissi(day).forEach(f => blocks.push(`<div class="cal-block cal-fisso ${fissoSel && fissoSel.id === f.id && fissoSel.day === day ? 'sel' : ''}" style="${pos(f.s, f.e)}" onclick="handleFissoEdit('${f.id}','${day}')">${esc(f.nome)}<small>${f.da}–${f.a}${f.mod ? ' ✎' : ''}</small></div>`));
+    ((byDay[day] || {}).sessions || []).forEach(s => {
+      const fatto = !!pianoFatti[`${day}_${s.id}`];
+      s.blocks.forEach(b => blocks.push(`<div class="cal-block cal-study ${fatto ? 'fatto' : ''} ${pianoEditId === s.id ? 'sel' : ''}" data-tipo="${s.it.tipo}" style="${pos(b.s, b.e)}" onclick="handlePianoEdit('${s.id}')">${esc(nomeMateria(s.it.materiaId))}<small>${fmtMin(b.s)} · ${b.e - b.s} min</small></div>`));
+    });
+    cols += `<div class="cal-col ${day === oggi ? 'oggi' : ''} ${inVacanza(day) ? 'vac' : ''}"><div class="cal-head">${GIORNI[i]} ${parseInt(day.slice(8), 10)}</div><div class="cal-body" style="height:${(H1 - H0) * PX}px">${blocks.join('')}</div></div>`;
+  }
+  document.getElementById('piano-grid').innerHTML = cols;
+  document.getElementById('week-label').textContent = `${fmtDate(lun)} – ${fmtDate(addDays(lun, 6))}`;
+}
+function fmtMin(m) { return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; }
+function renderPianoEdit() {
+  if (fissoSel) { renderFissoEdit(); return; }
+  const box = document.getElementById('piano-edit');
+  const it = pianoEditId && diarioData[pianoEditId];
+  if (!it) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  box.classList.remove('hidden');
+  const manuale = durateData[pianoEditId] != null;
+  box.innerHTML = `<div class="piano-edit-title">${esc(nomeMateria(it.materiaId))} · ${it.tipo} del ${fmtDate(it.data)}</div>
+    <p class="panel-hint">${esc(it.note)}<br>Quanti minuti in totale pensi ti serviranno? ${manuale ? 'Stai usando una tua stima.' : 'Ora è una stima automatica.'}</p>
+    <div class="field-row field-row-add">
+      <input type="number" id="piano-edit-min" min="15" max="1200" step="15" value="${durataTask(pianoEditId, it)}" />
+      <button class="btn btn-primary" onclick="handlePianoSalvaDurata()">Salva</button>
+    </div>
+    <div class="field-row">
+      ${manuale ? '<button class="btn btn-text" onclick="handlePianoResetDurata()">Torna alla stima automatica</button>' : ''}
+      <button class="btn btn-text" onclick="handlePianoEdit(null)">Chiudi</button>
+    </div>`;
+}
+window.handlePianoEdit = (id) => { fissoSel = null; pianoEditId = pianoEditId === id ? null : id; renderPiano(); };
+window.handlePianoSalvaDurata = async () => {
+  const v = Math.max(15, Math.min(1200, parseInt(document.getElementById('piano-edit-min').value, 10) || 0));
+  await set(ref(db, `${ROOT}/${currentUser.uid}/piano/durate/${pianoEditId}`), arrotonda15(v));
+};
+window.handlePianoResetDurata = () => remove(ref(db, `${ROOT}/${currentUser.uid}/piano/durate/${pianoEditId}`));
+
+// ── CALENDARIO MENSILE (HOME) ─────────────────────────────────
+function renderCalendario() {
+  const box = document.getElementById('cal-box');
+  if (!box) return;
+  if (!calMonth) { const n = new Date(); calMonth = new Date(n.getFullYear(), n.getMonth(), 1); }
+  if (!calSel) calSel = todayISO();
+  const y = calMonth.getFullYear(), m = calMonth.getMonth(), off = (new Date(y, m, 1).getDay() + 6) % 7;
+  const byDay = {};
+  for (const [id, it] of Object.entries(diarioData)) {
+    const fine = it.tipo === 'Vacanze' && it.dataFine ? it.dataFine : it.data;
+    for (let d = it.data, n = 0; d <= fine && n < 120; d = addDays(d, 1), n++) (byDay[d] = byDay[d] || []).push({ id, ...it });
+  }
+  let cells = '';
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(y, m, 1 - off + i), iso = localISO(d), its = byDay[iso] || [];
+    cells += `<button class="cal-day ${d.getMonth() !== m ? 'fuori' : ''} ${iso === todayISO() ? 'oggi' : ''} ${iso === calSel ? 'sel' : ''}" onclick="handleCalDay('${iso}')"><span>${d.getDate()}</span><span class="cal-dots">${its.slice(0, 4).map(x => `<i class="dot-${x.tipo}"></i>`).join('')}</span></button>`;
+  }
+  const sel = byDay[calSel] || [];
+  box.innerHTML = `<div class="cal-nav"><button class="icon-btn" onclick="handleCalNav(-1)" title="Mese precedente">‹</button><strong>${calMonth.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' })}</strong><button class="icon-btn" onclick="handleCalNav(1)" title="Mese successivo">›</button></div>
+    <div class="cal-weekdays">${GIORNI.map(g => `<span>${g}</span>`).join('')}</div><div class="cal-grid">${cells}</div>
+    <div class="section-header"><h2>${labelGiorno(calSel)}</h2></div>
+    <div class="items-list">${sel.length ? sel.map(buildCard).join('') : '<div class="empty-state"><p>Nessun impegno in questo giorno.</p></div>'}</div>`;
+}
+window.handleCalDay = (iso) => { calSel = iso; renderCalendario(); };
+window.handleCalNav = (n) => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + n, 1); renderCalendario(); };
+
+// ── TEMA ──────────────────────────────────────────────────────
+function applicaTema(t) {
+  const r = document.documentElement;
+  if (t === 'dark' || t === 'light') r.dataset.theme = t; else delete r.dataset.theme;
+}
+
+// ── IMPEGNI FISSI ─────────────────────────────────────────────
+function descrizioneFisso(f) {
+  const quando = f.ric === 'una' ? fmtDate(f.data) : String(f.giorni).split(',').filter(x => x !== '').map(n => GIORNI[+n]).join(' ');
+  return `${esc(f.nome)} · ${quando} · ${f.da}–${f.a}`;
+}
+function renderFissi() {
+  const box = document.getElementById('fissi-list');
+  if (!box) return;
+  const ids = Object.keys(fissiData);
+  box.innerHTML = ids.length
+    ? ids.map(id => `<div class="orario-day"><span class="orario-chip">${descrizioneFisso(fissiData[id])}<button onclick="handleEliminaFisso('${id}')" title="Elimina">×</button></span></div>`).join('')
+    : '<p class="panel-hint">Nessun impegno fisso inserito.</p>';
+}
+function renderFissoEdit() {
+  const box = document.getElementById('piano-edit');
+  const f = fissiData[fissoSel.id];
+  if (!f) { fissoSel = null; box.classList.add('hidden'); box.innerHTML = ''; return; }
+  const ex = (f.eccezioni || {})[fissoSel.day] || {};
+  box.classList.remove('hidden');
+  box.innerHTML = `<div class="piano-edit-title">${esc(f.nome)} · ${labelGiorno(fissoSel.day)}</div>
+    <p class="panel-hint">${f.ric === 'una' ? 'Impegno singolo.' : 'Impegno ricorrente: puoi cambiare solo questo giorno o tutta la serie.'}${ex.annullato ? ' (saltato)' : ''}</p>
+    <div class="field-row"><input type="time" id="fisso-da" value="${ex.da || f.da}" /><input type="time" id="fisso-a" value="${ex.a || f.a}" /></div>
+    <div class="field-row">
+      <button class="btn btn-primary" onclick="handleFissoSalva('giorno')">${f.ric === 'una' ? 'Salva' : 'Solo questo giorno'}</button>
+      ${f.ric === 'una' ? '' : '<button class="btn btn-secondary" onclick="handleFissoSalva(\'serie\')">Tutta la serie</button>'}
+    </div>
+    <div class="field-row">
+      ${f.ric === 'una' ? '' : '<button class="btn btn-text" onclick="handleFissoSalta()">Salta questo giorno</button>'}
+      ${ex.da || ex.annullato ? '<button class="btn btn-text" onclick="handleFissoRipristina()">Ripristina</button>' : ''}
+      <button class="btn btn-text" onclick="handleEliminaFisso(\'' + fissoSel.id + '\')">Elimina</button>
+      <button class="btn btn-text" onclick="handleFissoEdit(null)">Chiudi</button>
+    </div>`;
+}
+const fissoRef = (...p) => ref(db, `${ROOT}/${currentUser.uid}/fissi/${p.join('/')}`);
+window.handleFissoEdit = (id, day) => {
+  const stessa = !id || (fissoSel && fissoSel.id === id && fissoSel.day === day);
+  fissoSel = stessa ? null : { id, day };
+  pianoEditId = null;
+  renderPiano();
+};
+window.handleFissoSalva = async (modo) => {
+  const da = document.getElementById('fisso-da').value, a = document.getElementById('fisso-a').value;
+  if (!da || !a || toMin(a) <= toMin(da)) { alert("L'ora di fine deve essere dopo quella di inizio."); return; }
+  const f = fissiData[fissoSel.id];
+  if (modo === 'serie' || f.ric === 'una') { await update(fissoRef(fissoSel.id), { da, a }); await remove(fissoRef(fissoSel.id, 'eccezioni', fissoSel.day)); }
+  else await set(fissoRef(fissoSel.id, 'eccezioni', fissoSel.day), { da, a });
+};
+window.handleFissoSalta = () => set(fissoRef(fissoSel.id, 'eccezioni', fissoSel.day), { annullato: true });
+window.handleFissoRipristina = () => remove(fissoRef(fissoSel.id, 'eccezioni', fissoSel.day));
+window.handleEliminaFisso = async (id) => {
+  if (!confirm('Eliminare questo impegno (tutta la serie)?')) return;
+  if (fissoSel && fissoSel.id === id) fissoSel = null;
+  await remove(fissoRef(id));
+};
+
+// ── PROMEMORIA SESSIONI DI STUDIO ─────────────────────────────
+function avviaPromemoriaPiano() { if (pianoTimer) return; controllaPromemoriaPiano(); pianoTimer = setInterval(controllaPromemoriaPiano, 60 * 1000); }
+function fermaPromemoriaPiano() { if (pianoTimer) { clearInterval(pianoTimer); pianoTimer = null; } }
+function controllaPromemoriaPiano() {
+  if (!notifichePianoAttive || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const oggi = todayISO();
+  const g = generaPiano().giorni.find(x => x.day === oggi);
+  if (!g) return;
+  const n = new Date(), adesso = n.getHours() * 60 + n.getMinutes();
+  const k = `diario_notif_piano_${oggi}`;
+  const gia = new Set(JSON.parse(localStorage.getItem(k) || '[]'));
+  for (const s of g.sessions) {
+    const b = s.blocks[0];
+    if (!b || pianoFatti[`${oggi}_${s.id}`]) continue;
+    const key = `${s.id}_${b.s}`;
+    if (!gia.has(key) && adesso >= b.s - 5 && adesso < b.e) {
+      new Notification(`Studio alle ${fmtMin(b.s)}: ${nomeMateria(s.it.materiaId)}`, { body: `${s.it.tipo} · ${s.min} min${s.it.note ? ' · ' + s.it.note : ''}` });
+      gia.add(key);
+    }
+  }
+  localStorage.setItem(k, JSON.stringify([...gia]));
+}
+
+// ── STUDIO IN VACANZA ─────────────────────────────────────────
+function renderVacanze() {
+  const box = document.getElementById('vac-giorni');
+  if (!box) return;
+  box.innerHTML = GIORNI.map((g, i) => `<label class="piano-giorno"><span>${g}</span><input type="number" min="0" max="600" step="15" value="${vacanzeMinuti[i]}" data-i="${i}" /></label>`).join('');
+  box.querySelectorAll('input').forEach(inp => inp.addEventListener('change', async () => {
+    const arr = [...vacanzeMinuti];
+    arr[+inp.dataset.i] = Math.max(0, Math.min(600, parseInt(inp.value, 10) || 0));
+    await set(ref(db, `${ROOT}/${currentUser.uid}/impostazioni/vacanzeMinuti`), arr);
+  }));
+  document.getElementById('vac-modo').value = vacanzeModo;
+}
+
+// ── MODALITÀ DEL PIANO ────────────────────────────────────────
+function renderModo() {
+  const el = id => document.getElementById(id);
+  if (!el('modo-select')) return;
+  el('modo-select').value = pianoModo.modo;
+  el('modo-giorni').value = String(pianoModo.giorni);
+  el('modo-sessione').value = String(pianoModo.sessione);
+  el('modo-giorni-wrap').classList.toggle('hidden', pianoModo.modo !== 'compatta');
+  el('modo-hint').textContent = pianoModo.modo === 'compatta'
+    ? `Ogni impegno viene studiato in ${pianoModo.giorni === 1 ? 'un solo giorno' : 'due giorni'}, gli ultimi utili prima della scadenza, in sessioni da ${pianoModo.sessione} minuti.`
+    : `Lo studio è diviso su più giorni, a sessioni da ${pianoModo.sessione} minuti, per arrivare alla scadenza senza accumulare.`;
+}
+async function salvaModo() {
+  const el = id => document.getElementById(id);
+  await set(ref(db, `${ROOT}/${currentUser.uid}/impostazioni/pianoModo`), { modo: el('modo-select').value, giorni: Number(el('modo-giorni').value), sessione: Number(el('modo-sessione').value) });
+}
+
+// ── BANNER NOVITÀ ─────────────────────────────────────────────
+const NOVITA = [
+  'Calendario mensile degli impegni (Home → Calendario) e tab Completati.',
+  'Piano di studio automatico, anche in vista settimanale, con tempi modificabili.',
+  'Modalità del piano: compatta (1–2 giorni) oppure distribuita, con sessioni di durata a scelta.',
+  'Orario scolastico, impegni fissi e pausa pranzo diversa per ogni giorno.',
+  'Nuova tipologia Vacanze, con periodo dal–al.',
+  'Voti: media generale a cerchio colorato, pesi, andamento e simulatore.',
+  'Modifica degli impegni, tema scuro e sfondi che cambiano con le festività.',
+  "Puoi installare l'app sul telefono (Installa app / Aggiungi a Home)."
+];
+function mostraNovita() {
+  const ov = document.getElementById('novita-overlay');
+  if (!ov || novitaVista === undefined || novitaVista === APP_VERSION) return;
+  if (Object.keys(materieMap).length === 0) return; // account nuovo: niente banner
+  document.getElementById('novita-list').innerHTML = NOVITA.map(t => `<li>${esc(t)}</li>`).join('');
+  ov.classList.remove('hidden');
+}
+
+// ── MODIFICA IMPEGNO ──────────────────────────────────────────
+function fineModifica() {
+  editingId = null;
+  document.getElementById('add-title').textContent = 'Nuovo impegno';
+  document.getElementById('add-submit').textContent = 'Aggiungi impegno';
+  document.getElementById('btn-annulla-modifica').classList.add('hidden');
+  document.getElementById('form-note').value = '';
+}
+function aggiornaFormTipo() {
+  const vac = document.getElementById('form-tipo').value === 'Vacanze';
+  const on = (el, f) => { if (el) f(el); };
+  on(document.getElementById('form-materia').closest('.field'), el => el.classList.toggle('hidden', vac));
+  on(document.getElementById('field-data-fine'), el => el.classList.toggle('hidden', !vac));
+  on(document.getElementById('date-shortcuts'), el => el.classList.toggle('hidden', vac));
+  document.querySelector('label[for="form-data"]').textContent = vac ? 'Dal' : 'Data';
+  document.getElementById('form-note').required = !vac;
+  document.getElementById('form-note').placeholder = vac ? 'Es. Vacanze di Natale (facoltativo)' : "Cosa c'è da fare?";
+  const fine = document.getElementById('form-data-fine'), ini = document.getElementById('form-data').value;
+  if (fine && vac && ini && (!fine.value || fine.value < ini)) fine.value = ini;
+}
+function inVacanza(day) { return Object.values(diarioData).some(x => x.tipo === 'Vacanze' && day >= x.data && day <= (x.dataFine || x.data)); }
+window.handleEditDiario = (id) => {
+  try {
+    const it = diarioData[id];
+    if (!it) return;
+    const val = (el, v) => { const x = document.getElementById(el); if (x) x.value = v; };
+    const txt = (el, v) => { const x = document.getElementById(el); if (x) x.textContent = v; };
+    editingId = id;
+    if (it.materiaId) val('form-materia', it.materiaId);
+    val('form-tipo', it.tipo);
+    val('form-data', it.data);
+    val('form-data-fine', it.dataFine || '');
+    aggiornaFormTipo();
+    val('form-note', it.note || '');
+    txt('add-title', 'Modifica impegno');
+    txt('add-submit', 'Salva modifiche');
+    const ann = document.getElementById('btn-annulla-modifica'); if (ann) ann.classList.remove('hidden');
+    const err = document.getElementById('add-error'); if (err) err.classList.add('hidden');
+    showTab('add');
+  } catch (e) {
+    console.error(e);
+    alert('Impossibile aprire la modifica: ' + e.message);
+  }
+};
+
+// ── DETTAGLIO VOTO ────────────────────────────────────────────
+window.handleVotoDettaglio = (id) => {
+  const v = votiData[id];
+  if (!v) return;
+  document.getElementById('voto-dettaglio').innerHTML = `
+    <span class="novita-badge">Voto</span>
+    <div class="voto-grande tnum">${esc(v.voto)}</div>
+    <h2>${esc(nomeMateria(v.materiaId))}</h2>
+    <ul class="voto-dettagli">
+      <li><strong>Data:</strong> ${v.data ? fmtDate(v.data) : 'non indicata'}</li>
+      <li><strong>Tipo:</strong> ${esc(v.tipo || 'non indicato')}</li>
+      <li><strong>Peso:</strong> ${esc(Number(v.peso) || 1)}</li>
+    </ul>
+    <div class="field-row">
+      <button class="btn btn-text" onclick="chiudiVotoDettaglio()">Chiudi</button>
+      <button class="btn btn-secondary" onclick="eliminaVotoDettaglio('${id}')">Elimina voto</button>
+    </div>`;
+  document.getElementById('voto-overlay').classList.remove('hidden');
+};
+window.chiudiVotoDettaglio = () => document.getElementById('voto-overlay').classList.add('hidden');
+window.eliminaVotoDettaglio = (id) => {
+  const v = votiData[id];
+  chiudiVotoDettaglio();
+  if (v) handleDeleteVoto(id, v.voto);
+};
+
+// ── MAIUSCOLA AUTOMATICA ──────────────────────────────────────
+function capitalizzaFrasi(s) { return s.replace(/(^\s*|[.!?…]\s+|\n\s*)(\p{Ll})/gu, (m, p, c) => p + c.toUpperCase()); }
+
 // ── HANDLERS GLOBALI ──────────────────────────────────────────
 window.handleToggle = (id, field) => toggleDiario(id, field);
 window.handleDeleteDiario = (id) => { if (confirm('Eliminare questo impegno?')) deleteDiarioItem(id); };
@@ -688,9 +1323,10 @@ async function showOnboarding() {
 async function showApp() {
   document.getElementById('user-badge').textContent = profilo.nome || '';
   document.getElementById('account-nome').textContent = profilo.nome || '';
-  document.getElementById('account-email').textContent = profilo.email || currentUser.email;
+  document.getElementById('account-email').textContent = currentUser.email || profilo.email;
   renderIndirizzoSelect();
   document.getElementById('form-data').value = todayISO();
+  document.getElementById('voto-data').value = todayISO();
   showTab('home');
   showScreen('app-screen');
   subscribeAll();
@@ -706,6 +1342,12 @@ onAuthStateChanged(auth, async (user) => {
   currentUser = user;
   const snap = await get(ref(db, `${ROOT}/${user.uid}/profilo`));
   profilo = snap.val() || { nome: user.email.split('@')[0], email: user.email, onboardingFatto: false };
+  if (snap.val() && user.email && profilo.email !== user.email) {
+    profilo.email = user.email;
+    update(ref(db, `${ROOT}/${user.uid}/profilo`), { email: user.email }).catch(() => {});
+  }
+  // Il nome nell'account Firebase serve per le email automatiche (saluto "Buongiorno Nome")
+  if (snap.val() && profilo.nome && user.displayName !== profilo.nome) updateProfile(user, { displayName: profilo.nome }).catch(() => {});
   if (!profilo.onboardingFatto) {
     await showOnboarding();
   } else {
@@ -779,6 +1421,139 @@ function initEvents() {
 
   // Export
   document.getElementById('btn-export').onclick = exportPDF;
+  document.getElementById('btn-simula').onclick = simulaVoto;
+  document.getElementById('btn-annulla-modifica').onclick = () => { fineModifica(); showTab('home'); };
+
+  // Home: lista / calendario
+  const impostaVistaHome = (v) => {
+    homeVista = v === 'calendario' ? 'calendario' : 'lista';
+    try { localStorage.setItem('diario_vista_home', homeVista); } catch (e) {}
+    document.querySelectorAll('[data-hview]').forEach(x => x.classList.toggle('active', x.dataset.hview === homeVista));
+    document.getElementById('home-lista').classList.toggle('hidden', homeVista !== 'lista');
+    document.getElementById('home-calendario').classList.toggle('hidden', homeVista !== 'calendario');
+    if (homeVista === 'calendario') renderCalendario();
+  };
+  document.querySelectorAll('[data-hview]').forEach(b => b.onclick = () => impostaVistaHome(b.dataset.hview));
+  let vistaSalvata = 'lista';
+  try { vistaSalvata = localStorage.getItem('diario_vista_home') || 'lista'; } catch (e) {}
+  impostaVistaHome(vistaSalvata); // ripristina l'ultima vista scelta
+  // Piano: lista / settimana
+  try { pianoVista = localStorage.getItem('diario_vista_piano') === 'settimana' ? 'settimana' : 'lista'; } catch (e) {}
+  document.querySelectorAll('[data-pview]').forEach(b => b.onclick = () => {
+    pianoVista = b.dataset.pview;
+    try { localStorage.setItem('diario_vista_piano', pianoVista); } catch (e) {}
+    renderPiano();
+  });
+  document.getElementById('btn-week-prev').onclick = () => { pianoWeek--; renderPiano(); };
+  document.getElementById('btn-week-next').onclick = () => { pianoWeek++; renderPiano(); };
+  // Orario scolastico
+  document.getElementById('btn-aggiungi-lezione').onclick = async () => {
+    hideError('orario-error');
+    const materiaId = document.getElementById('orario-materia').value;
+    const da = document.getElementById('orario-da').value, a = document.getElementById('orario-a').value;
+    if (!materiaId) { showError('orario-error', 'Aggiungi prima una materia.'); return; }
+    if (!da || !a || toMin(a) <= toMin(da)) { showError('orario-error', "L'ora di fine deve essere dopo quella di inizio."); return; }
+    await push(ref(db, `${ROOT}/${currentUser.uid}/orario`), { giorno: Number(document.getElementById('orario-giorno').value), da, a, materiaId });
+  };
+  document.getElementById('form-tipo').onchange = aggiornaFormTipo;
+  document.getElementById('form-data').addEventListener('change', aggiornaFormTipo);
+  ['modo-select', 'modo-giorni', 'modo-sessione'].forEach(id => { document.getElementById(id).onchange = salvaModo; });
+  document.getElementById('btn-novita-ok').onclick = async () => {
+    document.getElementById('novita-overlay').classList.add('hidden');
+    novitaVista = APP_VERSION;
+    await update(ref(db, `${ROOT}/${currentUser.uid}/impostazioni`), { novitaVista: APP_VERSION });
+  };
+  // Maiuscola automatica a inizio frase (note, materie, impegni fissi)
+  ['form-note', 'nuova-materia-input', 'nf-nome'].forEach(id => document.getElementById(id).setAttribute('autocapitalize', 'sentences'));
+  document.addEventListener('input', (e) => {
+    const el = e.target;
+    if (e.isComposing || !el.matches || !el.matches('#form-note, #nuova-materia-input, #nf-nome, .materia-input')) return;
+    const nuovo = capitalizzaFrasi(el.value);
+    if (nuovo === el.value) return;
+    const p = el.selectionStart, q = el.selectionEnd;
+    el.value = nuovo;
+    try { el.setSelectionRange(p, q); } catch (err) {}
+  });
+  document.getElementById('voto-overlay').addEventListener('click', (e) => { if (e.target.id === 'voto-overlay') chiudiVotoDettaglio(); });
+  // Cambio email
+  document.getElementById('email-form').onsubmit = async (e) => {
+    e.preventDefault();
+    hideError('em-error');
+    const ok = document.getElementById('em-success'); ok.classList.add('hidden');
+    const pw = document.getElementById('em-password').value;
+    const nuova = document.getElementById('em-nuova').value.trim();
+    if (!pw || !nuova) { showError('em-error', 'Compila tutti i campi.'); return; }
+    if (nuova.toLowerCase() === (currentUser.email || '').toLowerCase()) { showError('em-error', 'Questa è già la tua email.'); return; }
+    try {
+      await reauthenticateWithCredential(currentUser, EmailAuthProvider.credential(currentUser.email, pw));
+      await verifyBeforeUpdateEmail(currentUser, nuova);
+      document.getElementById('em-password').value = '';
+      ok.textContent = `Ti abbiamo inviato un link di conferma a ${nuova}. Aprilo per completare il cambio (controlla anche lo spam).`;
+      ok.classList.remove('hidden');
+    } catch (err) { showError('em-error', authErrorIt(err.code)); }
+  };
+  document.getElementById('vac-modo').onchange = (e) => set(ref(db, `${ROOT}/${currentUser.uid}/impostazioni/vacanzeModo`), e.target.value);
+  document.getElementById('disp-section').addEventListener('change', () => document.getElementById('btn-salva-disp').click());
+  // Impegni fissi
+  const nfRic = document.getElementById('nf-ric');
+  nfRic.onchange = () => {
+    document.getElementById('nf-giorni').classList.toggle('hidden', nfRic.value === 'una');
+    document.getElementById('nf-data-row').classList.toggle('hidden', nfRic.value !== 'una');
+  };
+  document.getElementById('btn-aggiungi-fisso').onclick = async () => {
+    hideError('fissi-error');
+    const nome = document.getElementById('nf-nome').value.trim(), ric = nfRic.value;
+    const da = document.getElementById('nf-da').value, a = document.getElementById('nf-a').value;
+    const giorni = [...document.querySelectorAll('#nf-giorni input:checked')].map(x => x.value).join(',');
+    const data = document.getElementById('nf-data').value;
+    if (!nome) { showError('fissi-error', 'Dai un nome all\'impegno.'); return; }
+    if (!da || !a || toMin(a) <= toMin(da)) { showError('fissi-error', "L'ora di fine deve essere dopo quella di inizio."); return; }
+    if (ric === 'sett' && !giorni) { showError('fissi-error', 'Scegli almeno un giorno della settimana.'); return; }
+    if (ric === 'una' && !data) { showError('fissi-error', 'Scegli la data.'); return; }
+    await push(ref(db, `${ROOT}/${currentUser.uid}/fissi`), ric === 'una' ? { nome, ric, data, da, a } : { nome, ric, giorni, da, a, dal: todayISO() });
+    document.getElementById('nf-nome').value = '';
+    document.querySelectorAll('#nf-giorni input').forEach(x => { x.checked = false; });
+  };
+  // Promemoria sessioni di studio
+  document.getElementById('toggle-notifiche-piano').addEventListener('change', async (e) => {
+    const statusEl = document.getElementById('notifiche-status');
+    statusEl.classList.add('hidden');
+    if (e.target.checked) {
+      const perm = ('Notification' in window) ? await Notification.requestPermission() : 'denied';
+      if (perm !== 'granted') {
+        e.target.checked = false;
+        statusEl.textContent = 'Permesso negato o non supportato. Puoi attivarlo dalle impostazioni del browser.';
+        statusEl.classList.remove('hidden'); statusEl.classList.add('notice-error');
+        return;
+      }
+    }
+    await update(ref(db, `${ROOT}/${currentUser.uid}/impostazioni`), { notifichePiano: e.target.checked });
+  });
+  // Disponibilità
+  document.getElementById('btn-salva-disp').onclick = async () => {
+    hideError('disp-error');
+    const v = id => document.getElementById(id).value;
+    const pranzo = {}; let pranzoOk = true, incompleta = false;
+    document.querySelectorAll('#disp-pranzo-giorni .pranzo-row').forEach((row, i) => {
+      const [da, a] = [...row.querySelectorAll('input')].map(x => x.value);
+      if ((da && !a) || (!da && a)) incompleta = true;
+      else if (da && toMin(a) <= toMin(da)) pranzoOk = false;
+      pranzo[i] = { da, a };
+    });
+    if (incompleta) return; // riga a metà: aspetta che l'utente la completi
+    if (!pranzoOk) { showError('disp-error', 'Pausa pranzo: indica inizio e fine (la fine dopo l\'inizio) oppure lascia entrambi vuoti.'); return; }
+    const nuovo = { pranzo, inizio: v('disp-inizio'), fine: v('disp-fine'), margine: Math.max(0, Math.min(120, parseInt(v('disp-margine'), 10) || 0)) };
+    if (!nuovo.inizio || !nuovo.fine) { showError('disp-error', 'Compila tutti gli orari.'); return; }
+    if (toMin(nuovo.fine) - toMin(nuovo.inizio) < 60) { showError('disp-error', 'Controlla gli orari: la fine deve venire dopo l\'inizio.'); return; }
+    await set(ref(db, `${ROOT}/${currentUser.uid}/impostazioni/disponibilita`), nuovo);
+  };
+  // Tema
+  const temaSel = document.getElementById('tema-select');
+  try { temaSel.value = localStorage.getItem('diario_tema') || 'auto'; } catch (e) {}
+  temaSel.onchange = () => {
+    try { localStorage.setItem('diario_tema', temaSel.value); } catch (e) {}
+    applicaTema(temaSel.value);
+  };
 
   // Navigazione tab (side-nav + bottom-nav condividono data-tab)
   document.querySelectorAll('.nav-btn').forEach(btn => { btn.onclick = () => showTab(btn.dataset.tab); });
@@ -797,14 +1572,22 @@ function initEvents() {
   document.getElementById('add-form').onsubmit = async (e) => {
     e.preventDefault();
     hideError('add-error');
-    const materiaId = document.getElementById('form-materia').value;
-    if (!materiaId) { showError('add-error', 'Aggiungi prima una materia in Impostazioni.'); return; }
     const tipo = document.getElementById('form-tipo').value;
+    const vac = tipo === 'Vacanze';
+    const materiaId = vac ? '' : document.getElementById('form-materia').value;
+    if (!vac && !materiaId) { showError('add-error', 'Aggiungi prima una materia in Impostazioni.'); return; }
     const data = document.getElementById('form-data').value;
-    const note = document.getElementById('form-note').value.trim();
+    const note = document.getElementById('form-note').value.trim() || (vac ? 'Vacanze' : '');
+    const dataFine = vac ? document.getElementById('form-data-fine').value : '';
     if (!data || !note) { showError('add-error', 'Compila data e note.'); return; }
-    await addDiarioItem({ materiaId, tipo, data, note });
-    document.getElementById('form-note').value = '';
+    if (vac && (!dataFine || dataFine < data)) { showError('add-error', 'Indica il periodo: la data finale deve essere uguale o dopo quella iniziale.'); return; }
+    if (editingId) {
+      await update(ref(db, `${ROOT}/${currentUser.uid}/diario/${editingId}`), { materiaId, tipo, data, note, dataFine: vac ? dataFine : null });
+      fineModifica();
+    } else {
+      await addDiarioItem({ materiaId, tipo, data, note, dataFine: vac ? dataFine : null });
+      document.getElementById('form-note').value = '';
+    }
     showTab('home');
   };
 
@@ -816,7 +1599,13 @@ function initEvents() {
     if (!materiaId) { showError('voto-error', 'Aggiungi prima una materia in Impostazioni.'); return; }
     const voto = parseFloat(document.getElementById('voto-value').value);
     if (!(voto >= 1 && voto <= 10)) { showError('voto-error', 'Inserisci un voto tra 1 e 10.'); return; }
-    await addVoto(materiaId, voto);
+    const peso = parseFloat(document.getElementById('voto-peso').value) || 1;
+    if (peso < 0.5 || peso > 3) { showError('voto-error', 'Il peso deve essere tra 0.5 e 3.'); return; }
+    await addVoto(materiaId, voto, {
+      data: document.getElementById('voto-data').value || todayISO(),
+      tipo: document.getElementById('voto-tipo').value,
+      peso
+    });
     document.getElementById('voto-value').value = '';
   };
 
@@ -838,7 +1627,7 @@ function initEvents() {
       const giorni = parseInt(btn.dataset.shortcut, 10);
       const d = new Date();
       d.setDate(d.getDate() + giorni);
-      document.getElementById('form-data').value = d.toISOString().split('T')[0];
+      document.getElementById('form-data').value = localISO(d);
       document.querySelectorAll('#date-shortcuts .chip-sm').forEach(b => b.classList.toggle('active', b === btn));
     };
   });
@@ -931,3 +1720,76 @@ function initEvents() {
 
 // ── AVVIO ─────────────────────────────────────────────────────
 initEvents();
+
+// ── PWA ───────────────────────────────────────────────────────
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+
+// ── SFONDI DELLE FESTIVITÀ ────────────────────────────────────
+function pasqua(anno) {
+  const a = anno % 19, b = Math.floor(anno / 100), c = anno % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const n = h + l - 7 * m + 114;
+  return new Date(anno, Math.floor(n / 31) - 1, (n % 31) + 1);
+}
+function festaCorrente(d = new Date()) {
+  const g = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const P = pasqua(g.getFullYear()), da = n => new Date(P.getFullYear(), P.getMonth(), P.getDate() + n);
+  if (g >= da(-52) && g <= da(-47)) return 'carnevale';   // da giovedì a martedì grasso
+  if (g >= da(-7) && g <= da(1)) return 'pasqua';          // da Domenica delle Palme a Pasquetta
+  const m = g.getMonth(), day = g.getDate();
+  if ((m === 9 && day >= 24) || (m === 10 && day === 1)) return 'halloween';
+  if (m === 11 && day <= 26) return 'natale';
+  if ((m === 11 && day >= 27) || (m === 0 && day <= 2)) return 'capodanno';
+  if (m === 0 && day >= 3 && day <= 6) return 'epifania';
+  if (m === 1 && day >= 10 && day <= 14) return 'sanvalentino';
+  return '';
+}
+function applicaSfondo() {
+  let scelta = 'auto';
+  try { scelta = localStorage.getItem('diario_sfondo') || 'auto'; } catch (e) {}
+  const forzata = new URLSearchParams(location.search).get('festa'); // anteprima: aggiungi ?festa=pasqua all'indirizzo
+  const valide = ['natale', 'capodanno', 'epifania', 'halloween', 'carnevale', 'sanvalentino', 'pasqua'];
+  const festa = valide.includes(forzata) ? forzata : (scelta === 'nessuno' ? '' : festaCorrente());
+  if (festa) document.documentElement.dataset.festa = festa; else delete document.documentElement.dataset.festa;
+}
+applicaSfondo();
+setInterval(applicaSfondo, 60 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) applicaSfondo(); });
+(() => {
+  const sel = document.getElementById('sfondo-select');
+  if (!sel) return;
+  try { sel.value = localStorage.getItem('diario_sfondo') === 'nessuno' ? 'nessuno' : 'auto'; } catch (e) {}
+  sel.onchange = () => { try { localStorage.setItem('diario_sfondo', sel.value); } catch (e) {} applicaSfondo(); };
+})();
+
+// ── BANNER "NUOVA ICONA" ──────────────────────────────────────
+let promptInstallazione = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  promptInstallazione = e;
+  const b = document.getElementById('btn-installa');
+  if (b) b.classList.remove('hidden');
+});
+function mostraBannerIcona() {
+  const el = document.getElementById('icona-banner');
+  if (!el) return;
+  const installata = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  let visto = false;
+  try { visto = localStorage.getItem('diario_banner_icona') === '1'; } catch (e) {}
+  if (installata || visto || Object.keys(materieMap).length === 0) return; // account nuovo o app già installata: niente banner
+  el.classList.remove('hidden');
+  if (promptInstallazione) document.getElementById('btn-installa').classList.remove('hidden');
+}
+document.getElementById('btn-icona-ok').onclick = () => {
+  document.getElementById('icona-banner').classList.add('hidden');
+  try { localStorage.setItem('diario_banner_icona', '1'); } catch (e) {}
+};
+document.getElementById('btn-installa').onclick = async () => {
+  if (!promptInstallazione) return;
+  promptInstallazione.prompt();
+  await promptInstallazione.userChoice;
+  promptInstallazione = null;
+  document.getElementById('btn-installa').classList.add('hidden');
+};

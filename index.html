@@ -3,14 +3,23 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
+<link rel="manifest" href="manifest.json" />
+<meta name="theme-color" content="#1E3B5E" />
+<link rel="icon" type="image/png" href="icon-192.png" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Diario" />
 <title>Nuovo Diario Online</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<script>try{var t=localStorage.getItem('diario_tema');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t}catch(e){}</script>
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+<div id="festa-bg" aria-hidden="true"></div>
 
 <!-- ===================================================== -->
 <!-- SCHERMATA DI ACCESSO                                   -->
@@ -129,6 +138,10 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
       <span>Voti</span>
     </button>
+    <button class="nav-btn" data-tab="piano">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+      <span>Piano</span>
+    </button>
     <button class="nav-btn" data-tab="archivio">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><line x1="10" y1="13" x2="14" y2="13"/></svg>
       <span>Archivio</span>
@@ -140,6 +153,24 @@
   </nav>
 
   <main class="tab-content">
+    <div id="icona-banner" class="banner-icona hidden">
+      <img src="icon-192.png" alt="" width="44" height="44" />
+      <div class="banner-testo">
+        <strong>L'app ha una nuova icona!</strong>
+        <p>Se avevi aggiunto l'app come segnalibro o alla schermata Home, l'icona sul tuo dispositivo non si aggiorna da sola: va reinstallata.</p>
+        <details>
+          <summary>Come si fa</summary>
+          <ol>
+            <li>Elimina la vecchia icona (o il segnalibro) dell'app.</li>
+            <li>Apri di nuovo l'app dal browser.</li>
+            <li><b>Android e computer (Chrome):</b> premi il pulsante qui sotto, oppure dal menu ⋮ scegli "Installa app".</li>
+            <li><b>iPhone (Safari):</b> tocca Condividi, poi "Aggiungi alla schermata Home".</li>
+          </ol>
+          <button id="btn-installa" class="btn btn-secondary hidden">Installa app</button>
+        </details>
+      </div>
+      <button id="btn-icona-ok" class="btn btn-text">Ho capito</button>
+    </div>
 
     <!-- ============ HOME ============ -->
     <section id="tab-home" class="tab-pane active">
@@ -154,6 +185,11 @@
         </div>
       </div>
 
+      <div class="view-toggle">
+        <button class="view-btn active" data-hview="lista">Lista</button>
+        <button class="view-btn" data-hview="calendario">Calendario</button>
+      </div>
+      <div id="home-lista">
       <div class="search-box">
         <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input type="text" id="search-input" placeholder="Cerca materia o descrizione…" />
@@ -165,18 +201,22 @@
         <button class="chip" data-filter="Verifica">Verifiche</button>
         <button class="chip" data-filter="Interrogazione">Interrogazioni</button>
         <button class="chip" data-filter="Evento">Eventi</button>
+        <button class="chip" data-filter="Vacanze">Vacanze</button>
+        <button class="chip" data-filter="completati">Completati</button>
       </div>
 
       <div class="section-header">
-        <h2>I tuoi impegni</h2>
+        <h2 id="home-title">I tuoi impegni</h2>
       </div>
       <div id="diario-list" class="items-list"></div>
+      </div>
+      <div id="home-calendario" class="hidden"><div id="cal-box"></div></div>
     </section>
 
     <!-- ============ INSERISCI ============ -->
     <section id="tab-add" class="tab-pane">
       <div class="panel">
-        <h2 class="panel-title">Nuovo impegno</h2>
+        <h2 class="panel-title" id="add-title">Nuovo impegno</h2>
         <form id="add-form">
           <div class="field-row">
             <div class="field">
@@ -193,6 +233,7 @@
                   <option value="Verifica">Verifica</option>
                   <option value="Interrogazione">Interrogazione</option>
                   <option value="Evento">Evento</option>
+                  <option value="Vacanze">Vacanze</option>
                 </select>
               </div>
             </div>
@@ -206,12 +247,17 @@
               <button type="button" class="chip-sm" data-shortcut="7">Tra 7 giorni</button>
             </div>
           </div>
+          <div class="field hidden" id="field-data-fine">
+            <label for="form-data-fine">Al</label>
+            <input type="date" id="form-data-fine" />
+          </div>
           <div class="field">
             <label for="form-note">Note</label>
             <textarea id="form-note" rows="3" placeholder="Cosa c'è da fare?" required></textarea>
           </div>
           <div id="add-error" class="notice notice-error hidden"></div>
-          <button type="submit" class="btn btn-primary">Aggiungi impegno</button>
+          <button type="submit" class="btn btn-primary" id="add-submit">Aggiungi impegno</button>
+          <button type="button" class="btn btn-text hidden" id="btn-annulla-modifica">Annulla modifica</button>
         </form>
       </div>
     </section>
@@ -220,7 +266,11 @@
     <section id="tab-voti" class="tab-pane">
       <div class="media-card">
         <div class="media-label">Media generale</div>
-        <div id="media-generale" class="media-value">—</div>
+        <div class="media-ring" id="media-ring">
+          <svg viewBox="0 0 120 120" aria-hidden="true"><circle class="ring-bg" cx="60" cy="60" r="52"/><circle class="ring-fg" id="ring-fg" cx="60" cy="60" r="52"/></svg>
+          <div id="media-generale" class="media-value">—</div>
+        </div>
+        <div id="media-giudizio" class="media-giudizio"></div>
       </div>
 
       <div class="panel">
@@ -238,13 +288,68 @@
               <input type="number" id="voto-value" min="1" max="10" step="0.25" placeholder="es. 7.5" />
             </div>
           </div>
+          <div class="field-row">
+            <div class="field"><label for="voto-data">Data</label><input type="date" id="voto-data" /></div>
+            <div class="field"><label for="voto-tipo">Tipo</label><div class="select-wrap"><select id="voto-tipo"><option>Scritto</option><option>Orale</option><option>Pratico</option></select></div></div>
+            <div class="field"><label for="voto-peso">Peso</label><input type="number" id="voto-peso" min="0.5" max="3" step="0.5" value="1" /></div>
+          </div>
           <div id="voto-error" class="notice notice-error hidden"></div>
           <button type="submit" class="btn btn-primary">Aggiungi voto</button>
         </form>
       </div>
 
+      <div class="panel">
+        <h2 class="panel-title">Andamento della media</h2>
+        <div id="voti-trend"></div>
+      </div>
+
+      <div class="panel">
+        <h2 class="panel-title">Simulatore: che voto mi serve?</h2>
+        <p class="panel-hint">Scegli una materia e la media che vuoi raggiungere.</p>
+        <div class="field-row">
+          <div class="select-wrap select-wrap-grow"><select id="sim-materia"></select></div>
+          <input type="number" id="sim-target" min="1" max="10" step="0.1" placeholder="Media (es. 7)" />
+          <button type="button" id="btn-simula" class="btn btn-secondary">Calcola</button>
+        </div>
+        <div id="sim-result" class="notice hidden"></div>
+      </div>
+
       <div class="section-header"><h2>Voti per materia</h2></div>
       <div id="voti-grid" class="voti-grid"></div>
+    </section>
+
+    <!-- ============ PIANO DI STUDIO ============ -->
+    <section id="tab-piano" class="tab-pane">
+      <div class="panel">
+        <h2 class="panel-title">Come distribuire lo studio</h2>
+        <div class="field-row">
+          <div class="select-wrap"><select id="modo-select"><option value="distribuita">Distribuito su più giorni</option><option value="compatta">Compatto (in 1–2 giorni)</option></select></div>
+          <div class="select-wrap hidden" id="modo-giorni-wrap"><select id="modo-giorni"><option value="1">In 1 giorno</option><option value="2">In 2 giorni</option></select></div>
+        </div>
+        <div class="field">
+          <label for="modo-sessione">Durata di ogni sessione</label>
+          <div class="select-wrap"><select id="modo-sessione"><option value="30">30 minuti</option><option value="45">45 minuti</option><option value="60">60 minuti</option><option value="90">90 minuti</option><option value="120">120 minuti</option></select></div>
+        </div>
+        <p class="panel-hint" id="modo-hint"></p>
+      </div>
+
+      <div class="panel">
+        <h2 class="panel-title">Tempo di studio disponibile</h2>
+        <p class="panel-hint">Quanti minuti puoi studiare ogni giorno. Il piano si ricalcola da solo in base a verifiche, interrogazioni, compiti e ai tuoi voti.</p>
+        <div id="piano-minuti" class="piano-minuti"></div>
+      </div>
+      <div class="view-toggle">
+        <button class="view-btn active" data-pview="lista">Lista</button>
+        <button class="view-btn" data-pview="settimana">Settimana</button>
+      </div>
+      <div id="piano-avviso"></div>
+      <div id="piano-edit" class="panel hidden"></div>
+      <div id="piano-grid-wrap" class="hidden">
+        <div class="cal-nav"><button class="icon-btn" id="btn-week-prev" title="Settimana precedente">‹</button><strong id="week-label"></strong><button class="icon-btn" id="btn-week-next" title="Settimana successiva">›</button></div>
+        <div class="cal-scroll"><div id="piano-grid"></div></div>
+        <p class="panel-hint">Le fasce tratteggiate sono lezioni e pausa pranzo, quelle gialle i tuoi impegni fissi (toccali per cambiarli solo per quel giorno). Tocca un blocco di studio per cambiare il tempo che pensi ti serva.</p>
+      </div>
+      <div id="piano-list"></div>
     </section>
 
     <!-- ============ ARCHIVIO ============ -->
@@ -263,7 +368,9 @@
     <!-- ============ IMPOSTAZIONI ============ -->
     <section id="tab-impostazioni" class="tab-pane">
 
-      <div class="panel">
+            <h2 class="settings-group">La scuola</h2>
+
+<div class="panel">
         <h2 class="panel-title">Le tue materie</h2>
         <p class="panel-hint">Rinomina o rimuovi le materie che non ti servono, oppure aggiungine di nuove.</p>
         <div id="materie-list" class="materie-list"></div>
@@ -273,7 +380,7 @@
         </div>
       </div>
 
-      <div class="panel">
+<div class="panel">
         <h2 class="panel-title">Precompila da un indirizzo</h2>
         <p class="panel-hint">Aggiunge le materie tipiche di un indirizzo a quelle che hai già (non elimina nulla).</p>
         <div class="field-row">
@@ -285,6 +392,63 @@
       </div>
 
       <div class="panel">
+        <h2 class="panel-title">Orario scolastico</h2>
+        <p class="panel-hint">Aggiungi le tue lezioni: il piano di studio non pianifica nulla in quelle ore. Tocca una lezione nel calendario per rimuoverla.</p>
+        <div class="cal-scroll"><div id="orario-list"></div></div>
+        <h3 class="panel-subtitle">Aggiungi una lezione</h3>
+        <div class="field-row">
+          <div class="select-wrap"><select id="orario-giorno"><option value="0">Lunedì</option><option value="1">Martedì</option><option value="2">Mercoledì</option><option value="3">Giovedì</option><option value="4">Venerdì</option><option value="5">Sabato</option></select></div>
+          <div class="select-wrap select-wrap-grow"><select id="orario-materia"></select></div>
+        </div>
+        <div class="field-row field-row-add" id="orario-add-row">
+          <input type="time" id="orario-da" value="08:00" />
+          <input type="time" id="orario-a" value="09:00" />
+          <button id="btn-aggiungi-lezione" class="btn btn-secondary">Aggiungi</button>
+        </div>
+        <div id="orario-error" class="notice notice-error hidden"></div>
+      </div>
+
+      <h2 class="settings-group">Piano di studio</h2>
+
+      <div class="panel">
+        <h2 class="panel-title">Disponibilità per lo studio</h2>
+        <p class="panel-hint">Indica al piano quando puoi studiare. Ogni modifica si salva da sola.</p>
+        <div id="disp-section">
+          <h3 class="panel-subtitle">Pausa pranzo</h3>
+          <p class="panel-hint">Inizio e fine per ogni giorno (lascia vuoto se quel giorno non c'è).</p>
+          <div id="disp-pranzo-giorni"></div>
+          <h3 class="panel-subtitle">Orari di studio</h3>
+          <div class="field-row"><div class="field"><label for="disp-inizio">Studio non prima delle</label><input type="time" id="disp-inizio" /></div><div class="field"><label for="disp-fine">e non oltre le</label><input type="time" id="disp-fine" /></div></div>
+          <div class="field-row"><div class="field"><label for="disp-margine">Pausa dopo le lezioni (minuti)</label><input type="number" id="disp-margine" min="0" max="120" step="5" /></div></div>
+          <div id="disp-error" class="notice notice-error hidden"></div>
+          <button id="btn-salva-disp" class="btn btn-secondary hidden">Salva</button>
+        </div>
+        <h3 class="panel-subtitle">Vacanze</h3>
+        <p class="panel-hint">Quanti minuti al giorno vuoi studiare quando sei in vacanza (0 = nessuno studio). In vacanza le lezioni non occupano il piano.</p>
+        <div id="vac-giorni" class="piano-minuti"></div>
+        <div class="field">
+          <label for="vac-modo">Come distribuire lo studio in vacanza</label>
+          <div class="select-wrap"><select id="vac-modo"><option value="distribuita">Distribuito su più giorni</option><option value="compatta">Compatto (in 1–2 giorni)</option></select></div>
+        </div>
+        <p class="panel-hint">Distribuito: un po' di studio ogni giorno di vacanza. Compatto: lo studio si concentra nei primi giorni di vacanza, uno dopo l'altro, riempiendo ogni giorno fino ai minuti indicati. Vale quando il piano è in modalità "Distribuito".</p>
+      </div>
+
+<div class="panel">
+        <h2 class="panel-title">Impegni fissi (sport, corsi, famiglia…)</h2>
+        <p class="panel-hint">Impegni non scolastici che il piano deve evitare: ricorrenti oppure singoli. Per cambiare o saltare un singolo giorno, tocca il blocco giallo nella griglia settimanale del Piano.</p>
+        <div id="fissi-list" class="orario-list"></div>
+        <div class="field-row"><input type="text" id="nf-nome" placeholder="Nome (es. Calcio)" maxlength="40" /><div class="select-wrap"><select id="nf-ric"><option value="sett">Ogni settimana</option><option value="una">Una volta sola</option></select></div></div>
+        <div id="nf-giorni" class="giorni-check">
+          <label><input type="checkbox" value="0" /> Lun</label><label><input type="checkbox" value="1" /> Mar</label><label><input type="checkbox" value="2" /> Mer</label><label><input type="checkbox" value="3" /> Gio</label><label><input type="checkbox" value="4" /> Ven</label><label><input type="checkbox" value="5" /> Sab</label><label><input type="checkbox" value="6" /> Dom</label>
+        </div>
+        <div class="field-row hidden" id="nf-data-row"><input type="date" id="nf-data" /></div>
+        <div class="field-row field-row-add"><input type="time" id="nf-da" value="17:00" /><input type="time" id="nf-a" value="18:30" /><button id="btn-aggiungi-fisso" class="btn btn-secondary">Aggiungi</button></div>
+        <div id="fissi-error" class="notice notice-error hidden"></div>
+      </div>
+
+      <h2 class="settings-group">Preferenze</h2>
+
+<div class="panel">
         <h2 class="panel-title">Notifiche</h2>
         <div class="switch-row">
           <div>
@@ -296,10 +460,68 @@
             <span class="switch-track"><span class="switch-thumb"></span></span>
           </label>
         </div>
+        <div class="switch-row">
+          <div>
+            <div class="switch-title">Inizio sessioni di studio</div>
+            <p class="panel-hint">Ti avvisa 5 minuti prima di ogni sessione del piano, mentre l'app è aperta.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggle-notifiche-piano" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+        </div>
         <div id="notifiche-status" class="notice hidden"></div>
       </div>
 
-      <div class="panel">
+<div class="panel">
+        <h2 class="panel-title">Aspetto</h2>
+        <p class="panel-hint">Scegli come vuoi vedere l'app.</p>
+        <div class="field"><label for="tema-select">Tema</label><div class="select-wrap"><select id="tema-select"><option value="auto">Automatico (come il dispositivo)</option><option value="light">Chiaro</option><option value="dark">Scuro</option></select></div></div>
+        <div class="field"><label for="sfondo-select">Sfondo</label><div class="select-wrap"><select id="sfondo-select"><option value="auto">Automatico (cambia con le festività)</option><option value="nessuno">Classico (sobrio)</option></select></div></div>
+      </div>
+
+      <h2 class="settings-group">Profilo e sicurezza</h2>
+
+<div class="panel">
+        <h2 class="panel-title">Account</h2>
+        <div class="account-info">
+          <div><span class="account-label">Nome</span><span id="account-nome"></span></div>
+          <div><span class="account-label">Email</span><span id="account-email"></span></div>
+        </div>
+        <button id="btn-mostra-elimina" class="btn btn-danger-outline">Elimina account</button>
+        <div id="elimina-panel" class="elimina-panel hidden">
+          <p class="panel-hint">Questa azione è definitiva e cancella tutti i tuoi dati. Conferma la password per procedere.</p>
+          <div class="field">
+            <label for="elimina-password">Password</label>
+            <input type="password" id="elimina-password" placeholder="La tua password" />
+          </div>
+          <div id="elimina-error" class="notice notice-error hidden"></div>
+          <div class="field-row">
+            <button id="btn-annulla-elimina" class="btn btn-text">Annulla</button>
+            <button id="btn-conferma-elimina" class="btn btn-danger">Elimina definitivamente</button>
+          </div>
+        </div>
+      </div>
+
+<div class="panel">
+        <h2 class="panel-title">Cambia email</h2>
+        <form id="email-form">
+          <p class="panel-hint">Ti inviamo un link di conferma al nuovo indirizzo: l'email cambia solo dopo che lo apri. Poi accederai con quella nuova.</p>
+          <div class="field">
+            <label for="em-password">Password attuale</label>
+            <input type="password" id="em-password" autocomplete="current-password" placeholder="La password che usi ora" />
+          </div>
+          <div class="field">
+            <label for="em-nuova">Nuova email</label>
+            <input type="email" id="em-nuova" autocomplete="email" placeholder="nuova@email.it" />
+          </div>
+          <div id="em-error" class="notice notice-error hidden"></div>
+          <div id="em-success" class="notice notice-success hidden"></div>
+          <button type="submit" class="btn btn-secondary">Invia link di conferma</button>
+        </form>
+      </div>
+
+<div class="panel">
         <h2 class="panel-title">Cambia password</h2>
         <form id="password-form">
           <div class="field">
@@ -321,28 +543,6 @@
           <button type="submit" class="btn btn-secondary">Aggiorna password</button>
         </form>
       </div>
-
-      <div class="panel">
-        <h2 class="panel-title">Account</h2>
-        <div class="account-info">
-          <div><span class="account-label">Nome</span><span id="account-nome"></span></div>
-          <div><span class="account-label">Email</span><span id="account-email"></span></div>
-        </div>
-        <button id="btn-mostra-elimina" class="btn btn-danger-outline">Elimina account</button>
-        <div id="elimina-panel" class="elimina-panel hidden">
-          <p class="panel-hint">Questa azione è definitiva e cancella tutti i tuoi dati. Conferma la password per procedere.</p>
-          <div class="field">
-            <label for="elimina-password">Password</label>
-            <input type="password" id="elimina-password" placeholder="La tua password" />
-          </div>
-          <div id="elimina-error" class="notice notice-error hidden"></div>
-          <div class="field-row">
-            <button id="btn-annulla-elimina" class="btn btn-text">Annulla</button>
-            <button id="btn-conferma-elimina" class="btn btn-danger">Elimina definitivamente</button>
-          </div>
-        </div>
-      </div>
-
     </section>
 
   </main>
@@ -361,6 +561,10 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
       <span>Voti</span>
     </button>
+    <button class="nav-btn" data-tab="piano">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+      <span>Piano</span>
+    </button>
     <button class="nav-btn" data-tab="archivio">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><line x1="10" y1="13" x2="14" y2="13"/></svg>
       <span>Archivio</span>
@@ -373,6 +577,15 @@
 
 </div>
 
+<div id="voto-overlay" class="novita-overlay hidden"><div class="novita-card" id="voto-dettaglio"></div></div>
+<div id="novita-overlay" class="novita-overlay hidden">
+  <div class="novita-card">
+    <span class="novita-badge">Novità</span>
+    <h2>Cosa c'è di nuovo</h2>
+    <ul id="novita-list"></ul>
+    <button id="btn-novita-ok" class="btn btn-primary">Ho capito</button>
+  </div>
+</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 <script type="module" src="script.js"></script>
