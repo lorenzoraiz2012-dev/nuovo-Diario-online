@@ -1,7 +1,7 @@
 // Service worker: tiene una copia dell'app sul dispositivo.
 // File dell'app: prima la rete (così gli aggiornamenti arrivano subito), cache se offline.
 // Librerie Firebase (versione fissa nell'URL): prima la cache.
-const CACHE = 'diario-v2';
+const CACHE = 'diario-v8';
 const SHELL = ['./', 'index.html', 'style.css', 'script.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {

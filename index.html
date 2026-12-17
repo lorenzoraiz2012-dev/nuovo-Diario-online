@@ -10,50 +10,7 @@
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="Diario" />
-
-<!-- SEO & Indicizzazione Google -->
-<title>Nuovo Diario Online – Diario Scolastico, Gestore Voti e Pianificatore di Studio</title>
-<meta name="description" content="L'agenda scolastica per le superiori: organizza compiti, verifiche e interrogazioni, calcola la media voti e pianifica lo studio gratuitamente con Nuovo Diario Online." />
-<meta name="keywords" content="diario scolastico online, agenda scolastica superiori, gestore voti, media voti, pianificatore di studio, Nuovo Diario Online" />
-<meta name="author" content="Nuovo Diario Online" />
-<meta name="robots" content="index, follow" />
-<link rel="canonical" href="https://lorenzoraiz2012-dev.github.io/nuovo-Diario-online/" />
-
-<!-- Open Graph (anteprime WhatsApp, Telegram, Instagram, Facebook) -->
-<meta property="og:type" content="website" />
-<meta property="og:site_name" content="Nuovo Diario Online" />
-<meta property="og:title" content="Nuovo Diario Online – Diario, Voti e Pianificatore di Studio" />
-<meta property="og:description" content="L'agenda scolastica per le superiori: compiti, verifiche, media dei voti e piano di studio automatico in un'unica web app." />
-<meta property="og:url" content="https://lorenzoraiz2012-dev.github.io/nuovo-Diario-online/" />
-<meta property="og:image" content="https://lorenzoraiz2012-dev.github.io/nuovo-Diario-online/icon-512.png" />
-<meta property="og:locale" content="it_IT" />
-
-<!-- Twitter Card -->
-<meta name="twitter:card" content="summary" />
-<meta name="twitter:title" content="Nuovo Diario Online – Diario, Voti e Pianificatore di Studio" />
-<meta name="twitter:description" content="L'agenda scolastica per le superiori: compiti, verifiche, media dei voti e piano di studio automatico." />
-<meta name="twitter:image" content="https://lorenzoraiz2012-dev.github.io/nuovo-Diario-online/icon-512.png" />
-
-<!-- Dati Strutturati JSON-LD -->
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "WebApplication",
-  "name": "Nuovo Diario Online",
-  "url": "https://lorenzoraiz2012-dev.github.io/nuovo-Diario-online/",
-  "description": "L'agenda scolastica digitale per le superiori con diario compiti, gestore dei voti e pianificatore di studio.",
-  "applicationCategory": "EducationalApplication",
-  "operatingSystem": "All",
-  "inLanguage": "it",
-  "offers": {
-    "@type": "Offer",
-    "price": "0",
-    "priceCurrency": "EUR"
-  }
-}
-</script>
-
-<link rel="icon" type="image/svg+xml" href="favicon.svg" />
+<title>Nuovo Diario Online</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -79,6 +36,10 @@
       <span class="brand-name">Nuovo Diario Online</span>
     </div>
     <p class="auth-subtitle">L'agenda scolastica per le superiori</p>
+
+    <button id="btn-google" class="btn btn-google" type="button"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><span>Continua con Google</span></button>
+    <div id="google-error" class="notice notice-error hidden"></div>
+    <div class="auth-divider"><span>oppure con email</span></div>
 
     <!-- ACCEDI -->
     <div id="login-section">
@@ -519,7 +480,8 @@
         <h2 class="panel-title">Aspetto</h2>
         <p class="panel-hint">Scegli come vuoi vedere l'app.</p>
         <div class="field"><label for="tema-select">Tema</label><div class="select-wrap"><select id="tema-select"><option value="auto">Automatico (come il dispositivo)</option><option value="light">Chiaro</option><option value="dark">Scuro</option></select></div></div>
-        <div class="field"><label for="sfondo-select">Sfondo</label><div class="select-wrap"><select id="sfondo-select"><option value="auto">Automatico (cambia con le festività)</option><option value="nessuno">Classico (sobrio)</option></select></div></div>
+        <div class="field"><label for="sfondo-select">Sfondo</label><div class="select-wrap"><select id="sfondo-select"><option value="auto">Automatico, con animazione (festività)</option><option value="statico">Automatico, senza animazione (più leggero)</option><option value="nessuno">Classico (sobrio)</option></select></div></div>
+        <div class="field"><label for="effetti-select">Effetti grafici</label><div class="select-wrap"><select id="effetti-select"><option value="completi">Completi (effetto vetro)</option><option value="leggeri">Leggeri (più veloce, per computer datati)</option></select></div></div>
       </div>
 
       <h2 class="settings-group">Profilo e sicurezza</h2>
@@ -545,7 +507,12 @@
         </div>
       </div>
 
-<div class="panel">
+<div class="panel hidden" id="google-panel">
+        <h2 class="panel-title">Accesso con Google</h2>
+        <p class="panel-hint">Hai effettuato l'accesso con il tuo account Google: email e password si gestiscono da lì, quindi qui non servono.</p>
+      </div>
+
+      <div class="panel">
         <h2 class="panel-title">Cambia email</h2>
         <form id="email-form">
           <p class="panel-hint">Ti inviamo un link di conferma al nuovo indirizzo: l'email cambia solo dopo che lo apri. Poi accederai con quella nuova.</p>
@@ -619,6 +586,7 @@
 
 </div>
 
+<div id="piano-toast" class="toast hidden" role="status"></div>
 <div id="voto-overlay" class="novita-overlay hidden"><div class="novita-card" id="voto-dettaglio"></div></div>
 <div id="novita-overlay" class="novita-overlay hidden">
   <div class="novita-card">

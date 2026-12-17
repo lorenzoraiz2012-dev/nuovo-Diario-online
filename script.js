@@ -5,7 +5,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/fireba
 import {
   getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
   signOut, sendPasswordResetEmail, deleteUser, reauthenticateWithCredential, EmailAuthProvider,
-  updatePassword, verifyBeforeUpdateEmail, updateProfile
+  updatePassword, verifyBeforeUpdateEmail, updateProfile, GoogleAuthProvider, signInWithPopup, reauthenticateWithPopup
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
 import {
   getDatabase, ref, get, set, push, onValue, update, remove
@@ -75,6 +75,11 @@ let durateData = {};
 let pianoVista = 'lista';
 let pianoWeek = 0;
 let pianoEditId = null;
+let pianoEditDay = null;
+let pianoSpostate = {};
+let pianoEvita = {};
+let ultimoPiano = { giorni: [], scoperti: [] };
+let ultimoDrag = 0;
 let vacanzeMinuti = [60, 60, 60, 60, 60, 60, 60];
 let vacanzeModo = 'distribuita';
 const APP_VERSION = '2.0';
@@ -124,7 +129,9 @@ function authErrorIt(code) {
     'auth/too-many-requests': 'Troppi tentativi. Riprova tra qualche minuto.',
     'auth/missing-password': 'Inserisci la password.',
     'auth/requires-recent-login': 'Per sicurezza esci, rientra e riprova.',
-    'auth/operation-not-allowed': 'L\'accesso con email e password non è abilitato nel progetto Firebase.',
+    'auth/operation-not-allowed': 'Questo metodo di accesso non è abilitato nel progetto Firebase.',
+    'auth/popup-blocked': 'Il browser ha bloccato la finestra di Google. Consenti i popup per questo sito e riprova.',
+    'auth/account-exists-with-different-credential': 'Esiste già un account con questa email: accedi con email e password.',
     'auth/admin-restricted-operation': 'La creazione di nuovi account è disattivata nel progetto Firebase.',
     'auth/unauthorized-domain': 'Questo indirizzo non è tra i domini autorizzati di Firebase. Prova con localhost.',
     'auth/network-request-failed': 'Problema di rete. Controlla la connessione.',
@@ -146,6 +153,18 @@ async function doLogin(email, password) {
     return null;
   } catch (e) { return authErrorIt(e.code); }
 }
+async function doGoogle() {
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    await signInWithPopup(auth, provider);
+    return null;
+  } catch (e) {
+    if (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request') return null; // l'utente ha chiuso la finestra
+    return authErrorIt(e.code);
+  }
+}
+const haPassword = () => !!currentUser && currentUser.providerData.some(p => p.providerId === 'password');
 async function doRegister(nome, email, password, password2) {
   if (!nome.trim() || !email.trim() || !password) return 'Compila tutti i campi.';
   if (password.length < 6) return 'La password deve avere almeno 6 caratteri.';
@@ -244,6 +263,8 @@ async function riavviaDiario() {
 
 // ── SINCRONIZZAZIONE ──────────────────────────────────────────
 function subscribeAll() {
+  unsubListeners.forEach(u => { try { u(); } catch (e) {} });
+  unsubListeners = [];
   const uid = currentUser.uid;
   unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/materie`), snap => {
     materieMap = snap.val() || {};
@@ -302,6 +323,14 @@ function subscribeAll() {
   unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/impostazioni/vacanzeModo`), snap => {
     vacanzeModo = (snap.val() === 'compatta' || snap.val() === 'attaccato') ? 'compatta' : 'distribuita';
     renderVacanze();
+    renderPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/piano/spostate`), snap => {
+    pianoSpostate = snap.val() || {};
+    renderPiano();
+  }));
+  unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/piano/evita`), snap => {
+    pianoEvita = snap.val() || {};
     renderPiano();
   }));
   unsubListeners.push(onValue(ref(db, `${ROOT}/${uid}/piano/durate`), snap => {
@@ -426,12 +455,15 @@ function mediaPesata(arr) {
   const W = arr.reduce((s, x) => s + x.peso, 0);
   return W ? arr.reduce((s, x) => s + x.voto * x.peso, 0) / W : 0;
 }
+let _vgCache = { src: null, val: null };
 function votiRaggruppati() {
+  if (_vgCache.src === votiData) return _vgCache.val;
   const grouped = {};
   for (const [id, v] of Object.entries(votiData)) {
     (grouped[v.materiaId] = grouped[v.materiaId] || []).push({ id, voto: Number(v.voto), peso: Number(v.peso) || 1, data: v.data || '', tipo: v.tipo || '' });
   }
   for (const k of Object.keys(grouped)) grouped[k].sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+  _vgCache = { src: votiData, val: grouped };
   return grouped;
 }
 function coloreMedia(m) { return m < 5 ? '#E5594F' : m < 6 ? '#E3A542' : m < 8 ? '#4CC38A' : '#2BB7C4'; }
@@ -816,21 +848,61 @@ function lavoroStimato(item) {
 }
 
 // Algoritmo: scadenza più vicina prima (EDF) + distribuzione omogenea sui giorni disponibili.
-function generaPiano() {
+// Griglia settimanale: dalle 7:00 alle 22:00, 0,6 px per minuto
+const GH0 = 420, GH1 = 1320, GPX = 0.6;
+function oraAttuale15() { const n = new Date(); return Math.ceil((n.getHours() * 60 + n.getMinutes()) / 15) * 15; }
+function rigaOraHtml() {
+  const n = new Date(), m = n.getHours() * 60 + n.getMinutes();
+  return `<div class="cal-now" style="top:${(Math.min(Math.max(m, GH0), GH1) - GH0) * GPX}px"><span>${fmtMin(m)}</span></div>`;
+}
+// Ogni 30 secondi sposta la riga rossa; ogni quarto d'ora ricalcola il piano (senza disturbare chi sta scrivendo).
+let ultimoSlotPiano = '';
+function tickOra() {
+  const n = new Date(), m = n.getHours() * 60 + n.getMinutes();
+  document.querySelectorAll('.cal-now').forEach(el => {
+    el.style.top = (Math.min(Math.max(m, GH0), GH1) - GH0) * GPX + 'px';
+    const sp = el.querySelector('span');
+    if (sp) sp.textContent = fmtMin(m);
+  });
+  const slot = todayISO() + '|' + Math.floor(m / 15);
+  if (slot === ultimoSlotPiano || !currentUser) return;
+  ultimoSlotPiano = slot;
+  const attivo = document.activeElement;
+  if (!(attivo && attivo.closest && attivo.closest('#piano-edit'))) renderPiano();
+}
+setInterval(tickOra, 30 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tickOra(); });
+
+// Toglie dalle fasce libere l'intervallo [s, e)
+function tagliaFasce(free, s, e) {
+  const out = [];
+  for (const f of free) {
+    if (e <= f.s || s >= f.e) { out.push(f); continue; }
+    if (s > f.s) out.push({ s: f.s, e: s });
+    if (e < f.e) out.push({ s: e, e: f.e });
+  }
+  return out.filter(f => f.e - f.s >= 15);
+}
+function generaPiano(opts = {}) {
   const oggi = todayISO();
+  const adesso = opts.ignoraOra ? 0 : oraAttuale15();
   const studiato = {};
   for (const [k, min] of Object.entries(pianoFatti)) {
     const i = k.indexOf('_');
     if (k.slice(0, i) < oggi) studiato[k.slice(i + 1)] = (studiato[k.slice(i + 1)] || 0) + Number(min);
   }
+  // Sessioni di oggi già segnate come fatte: restano fisse e non vengono ripianificate.
+  const fattiOggi = {};
+  if (!opts.ignoraOra) for (const [k, min] of Object.entries(pianoFatti)) { if (k.startsWith(oggi + '_')) fattiOggi[k.slice(oggi.length + 1)] = Number(min); }
   const prio = { Verifica: 0, Interrogazione: 1, Compito: 2 };
   const tasks = [];
   for (const [id, it] of Object.entries(diarioData)) {
     if (it.tipo === 'Evento' || it.tipo === 'Vacanze') continue;
     if (it.tipo === 'Compito' ? it.completato : (it.preparato || it.data < oggi)) continue;
     const prima = addDays(it.data, -1);
-    const rem = durataTask(id, it) - (studiato[id] || 0);
-    if (rem > 0) tasks.push({ id, it, last: prima < oggi ? oggi : prima, rem, tot: rem });
+    const rem0 = durataTask(id, it) - (studiato[id] || 0);
+    const fattoOggi = fattiOggi[id] || 0;
+    if (rem0 > 0) tasks.push({ id, it, last: prima < oggi ? oggi : prima, rem: Math.max(0, rem0 - fattoOggi), tot: rem0, fattoOggi, salta: new Set() });
   }
   tasks.sort((a, b) => a.last < b.last ? -1 : a.last > b.last ? 1 : prio[a.it.tipo] - prio[b.it.tipo]);
   const giorni = [];
@@ -842,6 +914,40 @@ function generaPiano() {
       const cap = Math.min(inVacanza(day) ? (vacanzeMinuti[dowIdx(day)] || 0) : (pianoMinuti[dowIdx(day)] || 0), free.reduce((s, f) => s + f.e - f.s, 0));
       giorni.push({ day, cap, cap0: cap, vac: inVacanza(day), left: cap, free, sessions: [] });
     }
+  }
+  // Personalizzazioni dell'utente: giorni da saltare e sessioni spostate a mano
+  for (const k of Object.keys(pianoEvita)) { const t = tasks.find(x => x.id === k.slice(11)); if (t) t.salta.add(k.slice(0, 10)); }
+  for (const [k, v] of Object.entries(pianoSpostate)) {
+    const day = k.slice(0, 10), t = tasks.find(x => x.id === k.slice(11)), g = giorni.find(x => x.day === day);
+    if (!t || !g || !v || !(Number(v.min) > 0) || day > t.last || (day === oggi && t.fattoOggi)) continue;
+    const s = Number(v.s), m = Number(v.min);
+    g.free = tagliaFasce(g.free, s, s + m);
+    g.sessions.push({ id: t.id, it: t.it, min: m, blocks: [{ s, e: s + m }], pinned: true });
+    g.left = Math.max(0, g.left - m);
+    g.cap = Math.min(g.cap, g.left);
+    t.rem = Math.max(0, t.rem - m);
+    t.salta.add(day);
+  }
+  const g0 = giorni[0];
+  if (g0 && !opts.ignoraOra) {
+    // 1) le sessioni già fatte occupano le prime fasce libere di oggi
+    for (const t of tasks) {
+      if (!t.fattoOggi) continue;
+      const blocks = []; let need = t.fattoOggi;
+      while (need > 0 && g0.free.length) {
+        const f = g0.free[0], use = Math.min(f.e - f.s, need);
+        blocks.push({ s: f.s, e: f.s + use });
+        f.s += use; need -= use;
+        if (f.e - f.s <= 0) g0.free.shift();
+      }
+      const m = t.fattoOggi - need;
+      if (m > 0) { g0.sessions.push({ id: t.id, it: t.it, min: m, blocks, fatta: true }); g0.left = Math.max(0, g0.left - m); }
+      t.salta.add(oggi); // una sola sessione al giorno per impegno
+    }
+    // 2) le ore già passate non si pianificano
+    g0.free = g0.free.map(f => ({ s: Math.max(f.s, adesso), e: f.e })).filter(f => f.e - f.s >= 15);
+    g0.left = Math.min(g0.left, g0.free.reduce((s, f) => s + f.e - f.s, 0));
+    g0.cap = g0.cap0 = g0.left;
   }
   const sess = pianoModo.sessione;
   // Assegna "give" minuti del task al giorno, in blocchi lunghi al massimo "sess" minuti (con 10 min di pausa tra un blocco e l'altro).
@@ -855,7 +961,12 @@ function generaPiano() {
       if (f.e - f.s <= 0) g.free.shift();
     }
     const fatto = give - need;
-    if (fatto > 0) { g.sessions.push({ id: t.id, it: t.it, min: fatto, blocks }); g.left -= fatto; t.rem -= fatto; }
+    if (fatto > 0) {
+      const esistente = g.sessions.find(x => x.id === t.id && !x.fatta); // una sola sessione per impegno al giorno: se c'è già, la allunga
+      if (esistente) { esistente.min += fatto; esistente.blocks.push(...blocks); }
+      else g.sessions.push({ id: t.id, it: t.it, min: fatto, blocks });
+      g.left -= fatto; t.rem -= fatto;
+    }
     return fatto;
   };
   if (pianoModo.modo === 'compatta') {
@@ -864,7 +975,7 @@ function generaPiano() {
       let usati = 0;
       for (const g of giorni.filter(x => x.day <= t.last).reverse()) {
         if (t.rem <= 0) break;
-        if (g.left <= 0) continue;
+        if (g.left <= 0 || t.salta.has(g.day)) continue;
         const resto = Math.max(1, pianoModo.giorni - usati);
         const give = Math.min(Math.ceil(t.rem / resto / 15) * 15, g.left, t.rem);
         if (give > 0 && assegna(g, t, give) > 0) usati++;
@@ -874,12 +985,20 @@ function generaPiano() {
     // Distribuisce in modo uniforme sui giorni disponibili.
     for (const g of giorni) {
       for (const t of tasks) {
-        if (t.rem <= 0 || t.last < g.day || g.left <= 0) continue;
-        const disponibili = giorni.filter(x => x.day >= g.day && x.day <= t.last && x.cap > 0).length || 1;
+        if (t.rem <= 0 || t.last < g.day || g.left <= 0 || t.salta.has(g.day)) continue;
+        const disponibili = giorni.filter(x => x.day >= g.day && x.day <= t.last && x.cap > 0 && !t.salta.has(x.day)).length || 1;
         const attaccato = g.vac && vacanzeModo === 'compatta';
         const give = attaccato ? Math.min(g.left, t.rem) : Math.min(Math.ceil(t.rem / disponibili / 15) * 15, g.left, t.rem);
         if (give > 0) assegna(g, t, give);
       }
+    }
+  }
+  // Passata finale: se avanza lavoro e prima della scadenza c'è ancora tempo libero, lo usa.
+  for (const t of tasks) {
+    for (const g of giorni) {
+      if (t.rem <= 0) break;
+      if (g.day > t.last || g.left <= 0 || t.salta.has(g.day)) continue;
+      assegna(g, t, Math.min(g.left, t.rem));
     }
   }
   for (const t of tasks) {
@@ -902,10 +1021,17 @@ function renderPianoMinuti() {
     await set(ref(db, `${ROOT}/${currentUser.uid}/impostazioni/pianoMinuti`), arr);
   }));
 }
+let tabAttiva = 'home', pianoSporco = true, pianoRaf = 0;
 function renderPiano() {
+  pianoSporco = true;
+  if (tabAttiva !== 'piano' || pianoRaf) return; // scheda chiusa: si ridisegna quando la apri; più richieste ravvicinate = un solo disegno
+  pianoRaf = requestAnimationFrame(() => { pianoRaf = 0; pianoSporco = false; renderPianoReale(); });
+}
+function renderPianoReale() {
   const list = document.getElementById('piano-list');
   if (!list) return;
   const { giorni, scoperti } = generaPiano();
+  ultimoPiano = { giorni, scoperti };
   list.classList.toggle('hidden', pianoVista !== 'lista');
   document.getElementById('piano-grid-wrap').classList.toggle('hidden', pianoVista !== 'settimana');
   document.querySelectorAll('[data-pview]').forEach(b => b.classList.toggle('active', b.dataset.pview === pianoVista));
@@ -928,8 +1054,8 @@ function renderPiano() {
         <div class="card-body">
           <div class="card-meta"><span class="materia-dot" style="background:${hashColor(nomeMateria(s.it.materiaId))}"></span><span class="materia-name">${esc(nomeMateria(s.it.materiaId))}</span><span class="tipo-label">${verbo}</span></div>
           <div class="card-desc">${esc(s.it.note)}</div>
-          <div class="card-footer"><div class="card-date tnum">${s.min} min${s.blocks.length > 1 ? ' in ' + s.blocks.length + ' sessioni' : ''} · scadenza ${fmtDate(s.it.data)}</div>
-            <button class="btn-delete btn-edit" onclick="handlePianoEdit('${s.id}')" title="Modifica il tempo stimato"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></button></div>
+          <div class="card-footer"><div class="card-date tnum">${s.pinned ? '📌 ' : ''}${s.min} min${s.blocks.length > 1 ? ' in ' + s.blocks.length + ' sessioni' : ''} · scadenza ${fmtDate(s.it.data)}</div>
+            <button class="btn-delete btn-edit" onclick="handlePianoEdit('${s.id}','${g.day}')" title="Modifica o sposta questa sessione"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></button></div>
         </div></div>`;
     }).join('')}</div>`).join('');
 }
@@ -999,7 +1125,7 @@ window.handleDeleteLezione = (id) => { if (confirm("Rimuovere questa lezione dal
 // ── GRIGLIA SETTIMANALE DEL PIANO ─────────────────────────────
 function renderPianoGrid(giorni) {
   const oggi = todayISO(), lun = addDays(oggi, -dowIdx(oggi) + pianoWeek * 7);
-  const H0 = 420, H1 = 1320, PX = 0.6;
+  const H0 = GH0, H1 = GH1, PX = GPX;
   const pos = (s, e) => `top:${(Math.max(s, H0) - H0) * PX}px;height:${Math.max(14, (e - s) * PX)}px`;
   const byDay = {};
   giorni.forEach(g => { byDay[g.day] = g; });
@@ -1012,9 +1138,10 @@ function renderPianoGrid(giorni) {
     occorrenzeFissi(day).forEach(f => blocks.push(`<div class="cal-block cal-fisso ${fissoSel && fissoSel.id === f.id && fissoSel.day === day ? 'sel' : ''}" style="${pos(f.s, f.e)}" onclick="handleFissoEdit('${f.id}','${day}')">${esc(f.nome)}<small>${f.da}–${f.a}${f.mod ? ' ✎' : ''}</small></div>`));
     ((byDay[day] || {}).sessions || []).forEach(s => {
       const fatto = !!pianoFatti[`${day}_${s.id}`];
-      s.blocks.forEach(b => blocks.push(`<div class="cal-block cal-study ${fatto ? 'fatto' : ''} ${pianoEditId === s.id ? 'sel' : ''}" data-tipo="${s.it.tipo}" style="${pos(b.s, b.e)}" onclick="handlePianoEdit('${s.id}')">${esc(nomeMateria(s.it.materiaId))}<small>${fmtMin(b.s)} · ${b.e - b.s} min</small></div>`));
+      s.blocks.forEach(b => blocks.push(`<div class="cal-block cal-study ${fatto ? 'fatto' : ''} ${s.pinned ? 'fissata' : ''} ${pianoEditId === s.id && pianoEditDay === day ? 'sel' : ''}" data-tipo="${s.it.tipo}" data-id="${s.id}" data-day="${day}" style="${pos(b.s, b.e)}" onclick="handlePianoEdit('${s.id}','${day}')">${s.pinned ? '📌 ' : ''}${esc(nomeMateria(s.it.materiaId))}<small>${fmtMin(b.s)} · ${b.e - b.s} min</small></div>`));
     });
-    cols += `<div class="cal-col ${day === oggi ? 'oggi' : ''} ${inVacanza(day) ? 'vac' : ''}"><div class="cal-head">${GIORNI[i]} ${parseInt(day.slice(8), 10)}</div><div class="cal-body" style="height:${(H1 - H0) * PX}px">${blocks.join('')}</div></div>`;
+    if (day === oggi) blocks.push(rigaOraHtml());
+    cols += `<div class="cal-col ${day === oggi ? 'oggi' : ''} ${inVacanza(day) ? 'vac' : ''}" data-day="${day}"><div class="cal-head">${GIORNI[i]} ${parseInt(day.slice(8), 10)}</div><div class="cal-body" style="height:${(H1 - H0) * PX}px">${blocks.join('')}</div></div>`;
   }
   document.getElementById('piano-grid').innerHTML = cols;
   document.getElementById('week-label').textContent = `${fmtDate(lun)} – ${fmtDate(addDays(lun, 6))}`;
@@ -1033,12 +1160,19 @@ function renderPianoEdit() {
       <input type="number" id="piano-edit-min" min="15" max="1200" step="15" value="${durataTask(pianoEditId, it)}" />
       <button class="btn btn-primary" onclick="handlePianoSalvaDurata()">Salva</button>
     </div>
+    ${htmlSessione()}
     <div class="field-row">
       ${manuale ? '<button class="btn btn-text" onclick="handlePianoResetDurata()">Torna alla stima automatica</button>' : ''}
       <button class="btn btn-text" onclick="handlePianoEdit(null)">Chiudi</button>
     </div>`;
 }
-window.handlePianoEdit = (id) => { fissoSel = null; pianoEditId = pianoEditId === id ? null : id; renderPiano(); };
+window.handlePianoEdit = (id, day) => {
+  if (Date.now() - ultimoDrag < 400) return; // il rilascio di un trascinamento non deve aprire il pannello
+  fissoSel = null;
+  if (id === null || (pianoEditId === id && pianoEditDay === (day || null))) { pianoEditId = null; pianoEditDay = null; }
+  else { pianoEditId = id; pianoEditDay = day || null; }
+  renderPiano();
+};
 window.handlePianoSalvaDurata = async () => {
   const v = Math.max(15, Math.min(1200, parseInt(document.getElementById('piano-edit-min').value, 10) || 0));
   await set(ref(db, `${ROOT}/${currentUser.uid}/piano/durate/${pianoEditId}`), arrotonda15(v));
@@ -1138,7 +1272,7 @@ function fermaPromemoriaPiano() { if (pianoTimer) { clearInterval(pianoTimer); p
 function controllaPromemoriaPiano() {
   if (!notifichePianoAttive || !('Notification' in window) || Notification.permission !== 'granted') return;
   const oggi = todayISO();
-  const g = generaPiano().giorni.find(x => x.day === oggi);
+  const g = generaPiano({ ignoraOra: true }).giorni.find(x => x.day === oggi); // promemoria: orari del piano originale
   if (!g) return;
   const n = new Date(), adesso = n.getHours() * 60 + n.getMinutes();
   const k = `diario_notif_piano_${oggi}`;
@@ -1203,6 +1337,113 @@ function mostraNovita() {
   document.getElementById('novita-list').innerHTML = NOVITA.map(t => `<li>${esc(t)}</li>`).join('');
   ov.classList.remove('hidden');
 }
+
+// ── SPOSTARE LE SESSIONI DEL PIANO ────────────────────────────
+function mostraToast(msg) {
+  const el = document.getElementById('piano-toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(mostraToast.t);
+  mostraToast.t = setTimeout(() => el.classList.add('hidden'), 3500);
+}
+function ultimoGiornoStudio(it) { const p = addDays(it.data, -1), oggi = todayISO(); return p < oggi ? oggi : p; }
+function sessioneNelPiano(id, day) { const g = ultimoPiano.giorni.find(x => x.day === day); return g ? g.sessions.find(x => x.id === id) : undefined; }
+const pianoRef = () => ref(db, `${ROOT}/${currentUser.uid}/piano`);
+
+// Sposta la sessione di un impegno; restituisce un messaggio d'errore oppure null se è andato tutto bene.
+async function spostaSessione(id, dayDa, dayA, start) {
+  const it = diarioData[id], oggi = todayISO();
+  const ses = sessioneNelPiano(id, dayDa);
+  if (!it || !ses || ses.fatta) return 'Questa sessione non si può spostare.';
+  if (dayA < oggi) return 'Non puoi spostare una sessione nel passato.';
+  if (dayA > ultimoGiornoStudio(it)) return `Oltre la scadenza (${fmtDate(it.data)}) non ha senso studiare: scegli un giorno prima.`;
+  let min = ses.min;
+  const esistente = sessioneNelPiano(id, dayA);
+  if (dayA !== dayDa && esistente) { if (esistente.fatta) return 'Quel giorno questa sessione è già stata fatta.'; min += esistente.min; }
+  start = Math.round(Math.max(GH0, Math.min(start, GH1 - min)) / 15) * 15;
+  if (dayA === oggi) { const n = new Date(); if (start < n.getHours() * 60 + n.getMinutes()) return "Quell'orario è già passato."; }
+  const fine = start + min;
+  const occupato = (inVacanza(dayA) ? [] : lezioniGiorno(dowIdx(dayA))).map(l => [l.s, l.e, 'una lezione'])
+    .concat(occorrenzeFissi(dayA).map(f => [f.s, f.e, `l'impegno "${f.nome}"`]));
+  const pg = ultimoPiano.giorni.find(x => x.day === dayA);
+  if (pg) pg.sessions.forEach(x => { if ((x.fatta || x.pinned) && x.id !== id) x.blocks.forEach(b => occupato.push([b.s, b.e, "un'altra sessione fissata"])); });
+  const conflitto = occupato.find(([s, e]) => start < e && fine > s);
+  if (conflitto) return `In quell'orario c'è già ${conflitto[2]}.`;
+  const ups = {};
+  ups[`spostate/${dayA}_${id}`] = { s: start, min };
+  if (dayA !== dayDa) { ups[`spostate/${dayDa}_${id}`] = null; ups[`evita/${dayDa}_${id}`] = true; }
+  ups[`evita/${dayA}_${id}`] = null;
+  await update(pianoRef(), ups);
+  return null;
+}
+
+// Trascinamento con il mouse nella griglia settimanale
+function iniziaDrag(e) {
+  if (e.pointerType !== 'mouse' || e.button !== 0) return;
+  const b = e.target.closest('.cal-study');
+  if (!b || b.classList.contains('fatto') || !b.dataset.id) return;
+  const st = { id: b.dataset.id, day: b.dataset.day, x0: e.clientX, y0: e.clientY, offY: e.clientY - b.getBoundingClientRect().top, moved: false };
+  const move = (ev) => {
+    if (!st.moved && Math.hypot(ev.clientX - st.x0, ev.clientY - st.y0) < 6) return;
+    st.moved = true;
+    b.classList.add('trascinando');
+    b.style.transform = `translate(${ev.clientX - st.x0}px, ${ev.clientY - st.y0}px)`;
+  };
+  const up = async (ev) => {
+    document.removeEventListener('pointermove', move);
+    document.removeEventListener('pointerup', up);
+    if (!st.moved) return; // un semplice clic apre il pannello
+    ultimoDrag = Date.now();
+    b.classList.remove('trascinando');
+    b.style.transform = '';
+    const col = [...document.querySelectorAll('#piano-grid .cal-col[data-day]')].find(c => { const r = c.getBoundingClientRect(); return ev.clientX >= r.left && ev.clientX <= r.right; });
+    if (!col) return;
+    const rb = col.querySelector('.cal-body').getBoundingClientRect();
+    const start = GH0 + (ev.clientY - st.offY - rb.top) / GPX;
+    try {
+      const err = await spostaSessione(st.id, st.day, col.dataset.day, start);
+      mostraToast(err || 'Sessione spostata.');
+    } catch (er) { mostraToast('Non sono riuscito a spostarla. Riprova.'); }
+  };
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', up);
+}
+
+// Sezione del pannello di modifica: sposta, salta o ripristina
+function htmlSessione() {
+  const id = pianoEditId, day = pianoEditDay, it = diarioData[id];
+  if (!it) return '';
+  let h = '';
+  const ses = day ? sessioneNelPiano(id, day) : undefined;
+  if (ses) {
+    h += `<h3 class="panel-subtitle">Questa sessione · ${labelGiorno(day)}${ses.pinned ? ' (spostata da te)' : ''}</h3>
+      <p class="panel-hint">${ses.fatta ? 'Sessione già fatta.' : 'Trascinala nella griglia (vista Settimana, con il mouse) oppure spostala da qui.'}</p>`;
+    if (!ses.fatta) h += `<div class="field-row"><input type="date" id="sp-data" min="${todayISO()}" max="${ultimoGiornoStudio(it)}" value="${day}" /><input type="time" id="sp-ora" step="900" value="${fmtMin(ses.blocks[0] ? ses.blocks[0].s : 540)}" /></div>
+      <div class="field-row"><button class="btn btn-primary" onclick="handleSpostaDaForm()">Sposta</button><button class="btn btn-secondary" onclick="handleSaltaGiorno()">Non studiare in questo giorno</button></div>
+      ${ses.pinned ? '<button class="btn btn-text" onclick="handleRipristinaSessione()">Torna alla posizione automatica</button>' : ''}`;
+  }
+  const saltati = Object.keys(pianoEvita).filter(k => k.slice(11) === id && k.slice(0, 10) >= todayISO()).sort();
+  if (saltati.length) h += `<h3 class="panel-subtitle">Giorni saltati</h3><div class="orario-day">${saltati.map(k => `<span class="orario-chip">${labelGiorno(k.slice(0, 10))}<button onclick="handleRipristinaEvita('${k}')" title="Ripristina questo giorno">↺</button></span>`).join('')}</div>`;
+  return h;
+}
+window.handleSpostaDaForm = async () => {
+  const day = document.getElementById('sp-data').value, ora = document.getElementById('sp-ora').value;
+  if (!day || !ora) { mostraToast('Scegli il giorno e l\'ora.'); return; }
+  const err = await spostaSessione(pianoEditId, pianoEditDay, day, toMin(ora));
+  if (err) { mostraToast(err); return; }
+  pianoEditDay = day;
+  mostraToast('Sessione spostata.');
+  renderPiano();
+};
+window.handleSaltaGiorno = async () => {
+  const k = `${pianoEditDay}_${pianoEditId}`;
+  await update(pianoRef(), { [`evita/${k}`]: true, [`spostate/${k}`]: null });
+  pianoEditId = null; pianoEditDay = null;
+  mostraToast('Va bene: in quel giorno non si studia. Il piano si riorganizza.');
+};
+window.handleRipristinaSessione = () => update(pianoRef(), { [`spostate/${pianoEditDay}_${pianoEditId}`]: null });
+window.handleRipristinaEvita = (k) => update(pianoRef(), { [`evita/${k}`]: null });
 
 // ── MODIFICA IMPEGNO ──────────────────────────────────────────
 function fineModifica() {
@@ -1296,6 +1537,8 @@ function showTab(tab) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelector('.tab-content').scrollTo?.(0, 0);
   window.scrollTo(0, 0);
+  tabAttiva = tab;
+  if (tab === 'piano' && pianoSporco) { pianoSporco = false; renderPianoReale(); }
 }
 function showScreen(id) {
   document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden'));
@@ -1324,6 +1567,11 @@ async function showApp() {
   document.getElementById('user-badge').textContent = profilo.nome || '';
   document.getElementById('account-nome').textContent = profilo.nome || '';
   document.getElementById('account-email').textContent = currentUser.email || profilo.email;
+  const conPw = haPassword();
+  document.getElementById('email-form')?.closest('.panel')?.classList.toggle('hidden', !conPw);
+  document.getElementById('password-form')?.closest('.panel')?.classList.toggle('hidden', !conPw);
+  document.getElementById('google-panel')?.classList.toggle('hidden', conPw);
+  document.getElementById('elimina-password')?.closest('.field')?.classList.toggle('hidden', !conPw);
   renderIndirizzoSelect();
   document.getElementById('form-data').value = todayISO();
   document.getElementById('voto-data').value = todayISO();
@@ -1341,7 +1589,11 @@ onAuthStateChanged(auth, async (user) => {
   if (!user) { currentUser = null; showAuth(); return; }
   currentUser = user;
   const snap = await get(ref(db, `${ROOT}/${user.uid}/profilo`));
-  profilo = snap.val() || { nome: user.email.split('@')[0], email: user.email, onboardingFatto: false };
+  profilo = snap.val() || { nome: user.displayName || user.email.split('@')[0], email: user.email, onboardingFatto: false };
+  if (!snap.val() && user.providerData.some(p => p.providerId === 'google.com')) {
+    profilo.createdAt = Date.now();
+    await set(ref(db, `${ROOT}/${user.uid}/profilo`), profilo);
+  }
   if (snap.val() && user.email && profilo.email !== user.email) {
     profilo.email = user.email;
     update(ref(db, `${ROOT}/${user.uid}/profilo`), { email: user.email }).catch(() => {});
@@ -1411,7 +1663,8 @@ function initEvents() {
       profilo.indirizzo = selectedIndirizzo;
       await showApp();
     } catch (e) {
-      showError('onboarding-error', 'Errore durante la configurazione. Riprova.');
+      console.error('Errore di configurazione:', e);
+      showError('onboarding-error', `Errore durante la configurazione (${e.code || e.message || 'sconosciuto'}). Riprova.`);
       btn.disabled = false; btn.textContent = 'Continua';
     }
   };
@@ -1494,6 +1747,13 @@ function initEvents() {
   };
   document.getElementById('vac-modo').onchange = (e) => set(ref(db, `${ROOT}/${currentUser.uid}/impostazioni/vacanzeModo`), e.target.value);
   document.getElementById('disp-section').addEventListener('change', () => document.getElementById('btn-salva-disp').click());
+  const btnGoogle = document.getElementById('btn-google');
+  if (btnGoogle) btnGoogle.onclick = async () => {
+    hideError('google-error');
+    const err = await doGoogle();
+    if (err) showError('google-error', err);
+  };
+  document.getElementById('piano-grid').addEventListener('pointerdown', iniziaDrag);
   // Impegni fissi
   const nfRic = document.getElementById('nf-ric');
   nfRic.onchange = () => {
@@ -1707,11 +1967,11 @@ function initEvents() {
   document.getElementById('btn-conferma-elimina').onclick = async () => {
     hideError('elimina-error');
     const password = document.getElementById('elimina-password').value;
-    if (!password) { showError('elimina-error', 'Inserisci la password per confermare.'); return; }
+    if (haPassword() && !password) { showError('elimina-error', 'Inserisci la password per confermare.'); return; }
     if (!confirm('Questa azione è definitiva e cancellerà tutti i tuoi dati. Continuare?')) return;
     try {
-      const cred = EmailAuthProvider.credential(currentUser.email, password);
-      await reauthenticateWithCredential(currentUser, cred);
+      if (haPassword()) await reauthenticateWithCredential(currentUser, EmailAuthProvider.credential(currentUser.email, password));
+      else await reauthenticateWithPopup(currentUser, new GoogleAuthProvider());
       await remove(ref(db, `${ROOT}/${currentUser.uid}`));
       await deleteUser(currentUser);
     } catch (e) { showError('elimina-error', authErrorIt(e.code)); }
@@ -1753,6 +2013,11 @@ function applicaSfondo() {
   const valide = ['natale', 'capodanno', 'epifania', 'halloween', 'carnevale', 'sanvalentino', 'pasqua'];
   const festa = valide.includes(forzata) ? forzata : (scelta === 'nessuno' ? '' : festaCorrente());
   if (festa) document.documentElement.dataset.festa = festa; else delete document.documentElement.dataset.festa;
+  let eff = 'completi';
+  try { eff = localStorage.getItem('diario_effetti') || 'completi'; } catch (e) {}
+  const r = document.documentElement;
+  if (scelta === 'statico' || eff === 'leggeri') r.dataset.anim = 'off'; else delete r.dataset.anim;
+  if (eff === 'leggeri') r.dataset.leggero = '1'; else delete r.dataset.leggero;
 }
 applicaSfondo();
 setInterval(applicaSfondo, 60 * 60 * 1000);
@@ -1760,8 +2025,13 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) appl
 (() => {
   const sel = document.getElementById('sfondo-select');
   if (!sel) return;
-  try { sel.value = localStorage.getItem('diario_sfondo') === 'nessuno' ? 'nessuno' : 'auto'; } catch (e) {}
+  try { const v = localStorage.getItem('diario_sfondo'); sel.value = (v === 'nessuno' || v === 'statico') ? v : 'auto'; } catch (e) {}
   sel.onchange = () => { try { localStorage.setItem('diario_sfondo', sel.value); } catch (e) {} applicaSfondo(); };
+  const eff = document.getElementById('effetti-select');
+  if (eff) {
+    try { eff.value = localStorage.getItem('diario_effetti') === 'leggeri' ? 'leggeri' : 'completi'; } catch (e) {}
+    eff.onchange = () => { try { localStorage.setItem('diario_effetti', eff.value); } catch (e) {} applicaSfondo(); };
+  }
 })();
 
 // ── BANNER "NUOVA ICONA" ──────────────────────────────────────
